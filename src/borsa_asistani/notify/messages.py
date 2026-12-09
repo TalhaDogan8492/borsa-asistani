@@ -12,12 +12,11 @@ from datetime import date
 
 import pandas as pd
 
-from borsa_asistani.analysis.indicators import atr, rsi, sma, volume_ratio
-from borsa_asistani.backtest.metrics import drawdown
+from borsa_asistani.analysis.snapshot import snapshot
 from borsa_asistani.backtest.report import num, pct
 from borsa_asistani.portfolio.db import Event, Order, OrderSide, Portfolio, Trade
 from borsa_asistani.portfolio.manager import SessionReport, equity_of
-from borsa_asistani.strategies import STRATEGIES
+from borsa_asistani.portfolio.stats import portfolio_stats
 
 #: Telegram'ın tek mesajda kabul ettiği en fazla karakter
 MESSAGE_LIMIT = 4096
@@ -190,11 +189,6 @@ def signals_text(portfolios: Sequence[Portfolio]) -> str:
     return "\n\n".join(blocks)
 
 
-def _last(series: pd.Series) -> float:
-    value = series.iloc[-1] if len(series) else float("nan")
-    return float(value) if pd.notna(value) else float("nan")
-
-
 def stock_text(
     symbol: str,
     bars: pd.DataFrame,
@@ -204,80 +198,58 @@ def stock_text(
     """Bir hissenin son durumu. `holdings`: (portföy adı, alıştan bu yana değişim)."""
     if bars.empty:
         return f"<b>{esc(symbol)}</b> için kayıtlı veri yok."
-    close = bars["close"]
-    last_close = float(close.iloc[-1])
-    previous = float(close.iloc[-2]) if len(close) > 1 else float("nan")
-    sma50, sma200 = _last(sma(close, 50)), _last(sma(close, 200))
-    atr14 = _last(atr(bars, 14))
+    snap = snapshot(bars)
 
     def versus(level: float) -> str:
         if math.isnan(level):
             return "—"
-        return f"{price_text(level)} ({'üstünde' if last_close > level else 'altında'})"
+        return f"{price_text(level)} ({'üstünde' if snap.close > level else 'altında'})"
 
     title = f"📈 <b>{esc(symbol)}</b>" + (f" · {esc(sector)}" if sector else "")
     lines = [
         title,
-        f"Son fiyat: <b>{price_text(last_close)}</b> ({signed_pct(last_close / previous - 1)}) "
-        f"· {day_text(bars['date'].iloc[-1].date())}",
-        f"SMA50: {versus(sma50)}",
-        f"SMA200: {versus(sma200)}",
-        f"RSI(14): {num(_last(rsi(close, 14)), 1)} · RSI(2): {num(_last(rsi(close, 2)), 1)}",
-        f"ATR(14): {price_text(atr14)} ({pct(atr14 / last_close)})"
-        if not math.isnan(atr14)
+        f"Son fiyat: <b>{price_text(snap.close)}</b> ({signed_pct(snap.change)}) "
+        f"· {day_text(snap.day)}",
+        f"SMA50: {versus(snap.sma50)}",
+        f"SMA200: {versus(snap.sma200)}",
+        f"RSI(14): {num(snap.rsi14, 1)} · RSI(2): {num(snap.rsi2, 1)}",
+        f"ATR(14): {price_text(snap.atr14)} ({pct(snap.atr_pct)})"
+        if not math.isnan(snap.atr14)
         else "ATR(14): —",
-        f"Hacim / 20 gün ort.: {num(_last(volume_ratio(bars['volume'], 20)), 2)}",
+        f"Hacim / 20 gün ort.: {num(snap.volume_ratio, 2)}",
         "",
         "<b>Stratejiler</b>",
     ]
-    for name, cls in sorted(STRATEGIES.items()):
-        signals = cls().signals(bars)
-        hold = bool(signals["hold"].iloc[-1])
-        state = "✅ tut / al bölgesinde" if hold else "➖ dışarıda"
-        lines.append(f"{esc(cls.title)} ({name}): {state}")
+    for state in snap.strategies:
+        mark = "✅ tut / al bölgesinde" if state.hold else "➖ dışarıda"
+        lines.append(f"{esc(state.title)} ({state.name}): {mark}")
     if holdings:
         lines += ["", "<b>Portföylerde</b>"]
         lines += [f"{esc(name)}: alıştan bu yana {signed_pct(change)}" for name, change in holdings]
     return "\n".join(lines)
 
 
-def _close_on_or_before(bars: pd.DataFrame, day: date) -> float | None:
-    upto = bars[bars["date"] <= pd.Timestamp(day)]
-    return None if upto.empty else float(upto["close"].iloc[-1])
-
-
 def performance_text(
     portfolio: Portfolio, benchmark: pd.DataFrame | None = None, benchmark_name: str = "XU100"
 ) -> str:
     header = f"🏁 <b>{esc(portfolio.name)}</b> · {esc(portfolio.strategy)}"
-    snapshots = portfolio.snapshots
-    if not snapshots:
+    if not portfolio.snapshots:
         return f"{header}\nHenüz işlenmiş gün yok."
-    first, last = snapshots[0].day, snapshots[-1].day
-    equity = pd.Series(
-        [portfolio.initial_cash] + [s.equity for s in snapshots],
-        index=pd.to_datetime([first, *[s.day for s in snapshots]]),
-    )
-    total = equity.iloc[-1] / portfolio.initial_cash - 1
+    stats = portfolio_stats(portfolio, benchmark)
     lines = [
         header,
-        f"Dönem: {day_text(first)} – {day_text(last)} ({len(snapshots)} işlem günü)",
-        f"Getiri: <b>{signed_pct(total)}</b> ({num(equity.iloc[-1])} TL)",
+        f"Dönem: {day_text(stats.first)} – {day_text(stats.last)} ({stats.sessions} işlem günü)",
+        f"Getiri: <b>{signed_pct(stats.total_return)}</b> ({num(stats.equity)} TL)",
     ]
-    if benchmark is not None and not benchmark.empty:
-        start, end = _close_on_or_before(benchmark, first), _close_on_or_before(benchmark, last)
-        if start and end:
-            bench = end / start - 1
-            lines.append(f"{esc(benchmark_name)} aynı dönemde: {signed_pct(bench)}")
-            gap = (total - bench) * 100
-            lines.append(f"Fark: {'+' if gap > 0 else ''}{num(gap, 1)} puan")
-    lines.append(f"En büyük düşüş: {pct(float(drawdown(equity).min()))}")
-    trades = portfolio.trades
-    if trades:
-        wins = sum(t.pnl > 0 for t in trades)
+    if stats.benchmark_return is not None:
+        lines.append(f"{esc(benchmark_name)} aynı dönemde: {signed_pct(stats.benchmark_return)}")
+        gap = stats.excess_return * 100
+        lines.append(f"Fark: {'+' if gap > 0 else ''}{num(gap, 1)} puan")
+    lines.append(f"En büyük düşüş: {pct(stats.max_drawdown)}")
+    if stats.trades:
         lines.append(
-            f"Kapanan işlem: {len(trades)} · kazanan {pct(wins / len(trades), 0)} · "
-            f"gerçekleşen kâr/zarar {num(sum(t.pnl for t in trades))} TL"
+            f"Kapanan işlem: {stats.trades} · kazanan {pct(stats.win_rate, 0)} · "
+            f"gerçekleşen kâr/zarar {num(stats.realized_pnl)} TL"
         )
     else:
         lines.append("Henüz kapanan işlem yok.")
