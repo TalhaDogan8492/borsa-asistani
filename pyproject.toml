@@ -17,6 +17,7 @@ dependencies = [
     "pandas>=3.1.2",
     "pyarrow>=26.0.1",
     "pydantic-settings>=2.16.4",
+    "python-telegram-bot[job-queue]>=22.0,<23",
     "sqlalchemy>=2.0",
     "typer>=0.29.3",
     "tzdata>=2026.6",

@@ -75,6 +75,10 @@ class SessionReport:
     events: list[Event] = field(default_factory=list)
     equity: float = 0.0
     cash: float = 0.0
+    #: Bir önceki işlenen günün kapanış değeri (ilk günde başlangıç nakdi)
+    previous_equity: float = 0.0
+    initial_cash: float = 0.0
+    positions: int = 0
 
 
 # --- oluşturma ve sorgulama -----------------------------------------------------
@@ -124,6 +128,11 @@ def list_portfolios(db: Session) -> list[Portfolio]:
 
 def equity_of(portfolio: Portfolio) -> float:
     return portfolio.cash + sum(p.value for p in portfolio.positions)
+
+
+def unnotified_events(db: Session) -> list[Event]:
+    """Henüz bildirimi gönderilmemiş olaylar (eskiden yeniye)."""
+    return list(db.scalars(select(Event).where(Event.notified.is_(False)).order_by(Event.id)))
 
 
 # --- günlük döngü ---------------------------------------------------------------
@@ -417,11 +426,17 @@ def run_portfolio(
         sessions = clock.trading_days(portfolio.last_session, until)[1:]
 
     reports = []
+    previous = portfolio.snapshots[-1].equity if portfolio.snapshots else portfolio.initial_cash
     for day in sessions:
         if not market.has_session(day):
             log.warning("%s: %s için veri yok; işlem bu günde durdu", portfolio.name, day)
             break
-        report = SessionReport(portfolio=portfolio.name, session=day)
+        report = SessionReport(
+            portfolio=portfolio.name,
+            session=day,
+            previous_equity=previous,
+            initial_cash=portfolio.initial_cash,
+        )
         if portfolio.last_session is not None:
             _adjust_for_splits(portfolio, market, day, report)
             _execute_orders(portfolio, market, day, risk, costs, report)
@@ -444,6 +459,8 @@ def run_portfolio(
             portfolio.first_session = day
         portfolio.last_session = day
         report.equity, report.cash = portfolio.cash + invested, portfolio.cash
+        report.positions = len(portfolio.positions)
+        previous = report.equity
         db.commit()
         reports.append(report)
     return reports
