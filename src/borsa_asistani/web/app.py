@@ -21,15 +21,18 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 
-from borsa_asistani import __version__
+from borsa_asistani import version_text
 from borsa_asistani.backtest.report import num, pct
 from borsa_asistani.core.config import Settings, get_settings
 from borsa_asistani.core.logger import get_logger
-from borsa_asistani.portfolio.db import db_path, open_db
+from borsa_asistani.ops.health import heartbeat_problem, lagging_sessions
+from borsa_asistani.portfolio.db import Portfolio, db_path, open_db
 from borsa_asistani.portfolio.manager import list_portfolios
 from borsa_asistani.storage.bars import BarStore
 from borsa_asistani.storage.instruments import load_sectors
@@ -89,7 +92,7 @@ def make_templates() -> Jinja2Templates:
     templates = Jinja2Templates(directory=HERE / "templates")
     env = templates.env
     env.filters.update(num=num, pct=pct, spct=signed_pct, tone=tone, day=day_text)
-    env.globals.update(version=__version__)
+    env.globals.update(version=version_text())
     return templates
 
 
@@ -187,7 +190,27 @@ def create_app(
 
     @app.get("/saglik")
     def health() -> JSONResponse:
-        return JSONResponse({"durum": "ok", "surum": __version__})
+        """Dış izleme servisleri için: sorun yoksa 200, varsa 503 ve kısa açıklama."""
+        problems = []
+        if problem := heartbeat_problem(settings.data_dir, required=settings.health_scheduler):
+            problems.append(problem)
+        try:
+            with session_factory() as db:
+                lagging = lagging_sessions(db.scalars(select(Portfolio.last_session)))
+        except SQLAlchemyError:
+            log.exception("Sağlık kontrolünde veritabanı okunamadı")
+            problems.append("veritabanı okunamadı")
+        else:
+            if lagging:
+                problems.append(f"{lagging} portföy son işlem gününü işlememiş")
+        return JSONResponse(
+            {
+                "durum": "sorunlu" if problems else "ok",
+                "surum": version_text(),
+                "sorunlar": problems,
+            },
+            status_code=503 if problems else 200,
+        )
 
     @app.get("/giris", response_class=HTMLResponse)
     def login_page(request: Request, next: str = "/"):

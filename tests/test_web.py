@@ -129,7 +129,7 @@ def test_giris_gerekli(client):
     response = client.get("/sinyaller/tablo", headers={"HX-Request": "true"})
     assert response.status_code == 401 and response.headers["HX-Redirect"].startswith("/giris")
     assert client.get("/static/app.css").status_code == 200  # stil dosyası açık
-    assert client.get("/saglik").json()["durum"] == "ok"
+    assert "surum" in client.get("/saglik").json()  # girişsiz
     assert client.get("/giris").status_code == 200
 
 
@@ -325,3 +325,26 @@ def test_portfoy_sayfasi_veriyi_degistirmez(client, settings):
     with open_db(settings.data_dir / "portfoy.sqlite")() as db:
         after = (len(get_portfolio(db, "trend").orders), get_portfolio(db, "trend").cash)
     assert before == after
+
+
+def test_saglik(settings):
+    from borsa_asistani.core import clock
+    from borsa_asistani.ops.health import beat
+
+    client = TestClient(create_app(settings))
+    # örnek portföyün son günü 31.12.2025: bugüne göre geride
+    response = client.get("/saglik")
+    assert response.status_code == 503
+    assert response.json()["sorunlar"] == ["1 portföy son işlem gününü işlememiş"]
+
+    with open_db(settings.data_dir / "portfoy.sqlite")() as db:
+        get_portfolio(db, "trend").last_session = clock.last_completed_session()
+        db.commit()
+    response = client.get("/saglik")
+    assert response.status_code == 200 and response.json()["durum"] == "ok"
+
+    # sunucuda zamanlayıcının kalp atışı da beklenir
+    strict = TestClient(create_app(settings.model_copy(update={"health_scheduler": True})))
+    assert "hiç çalışmamış" in strict.get("/saglik").json()["sorunlar"][0]
+    beat(settings.data_dir)
+    assert strict.get("/saglik").status_code == 200

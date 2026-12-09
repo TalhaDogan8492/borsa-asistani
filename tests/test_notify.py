@@ -299,7 +299,88 @@ def test_gunluk_is(services, monkeypatch):
 
 def test_uygulama_kurulur(services):
     application = tg.build_application("123:ABC", CHAT_ID, services, at=time(18, 45))
-    [job] = application.job_queue.jobs()
-    assert job.name == "gunluk-dongu"
+    names = {job.name for job in application.job_queue.jobs()}
+    assert names == {"gunluk-dongu", "kalp-atisi"}
     assert len(application.handlers[-1]) == 1  # yetki kontrolü en önde
-    assert tg.build_application("123:ABC", CHAT_ID, services).job_queue.jobs() == ()
+    jobs = tg.build_application("123:ABC", CHAT_ID, services).job_queue.jobs()
+    assert [job.name for job in jobs] == ["kalp-atisi"]
+
+
+def test_gunluk_is_yedek_alir(services, monkeypatch):
+    from borsa_asistani.core import clock
+    from borsa_asistani.ops.backup import list_backups
+
+    monkeypatch.setattr(clock, "is_trading_day", lambda day: True)
+    services.cycle = lambda: [_report(date(2025, 12, 31))]
+    bot = FakeBot()
+    asyncio.run(tg.make_daily_job(services, CHAT_ID)(SimpleNamespace(bot=bot)))
+    assert len(list_backups(services.settings.data_dir)) == 1
+    assert not any("document" in m for m in bot.sent)  # varsayılan: Telegram'a gönderilmez
+
+    services.settings = services.settings.model_copy(update={"backup_telegram": True})
+    bot = FakeBot()
+    asyncio.run(tg.make_daily_job(services, CHAT_ID)(SimpleNamespace(bot=bot)))
+    [document] = [m for m in bot.sent if "document" in m]
+    assert document["filename"].startswith("borsa-") and document["document"][:2] == b"PK"
+    assert document["disable_notification"] is True and "Yedek" in document["caption"]
+
+
+def test_hata_uyarilari_telegrama_gider():
+    import logging
+
+    log = logging.getLogger("borsa_asistani.deneme")
+    bot = FakeBot()
+    now = [0.0]
+
+    async def main():
+        handler = tg.TelegramAlertHandler(
+            tg.TelegramSender(bot, CHAT_ID),
+            asyncio.get_running_loop(),
+            min_interval=600,
+            clock=lambda: now[0],
+        )
+        root = logging.getLogger("borsa_asistani")
+        root.addHandler(handler)
+        try:
+            try:
+                raise ValueError("<kötü> veri")
+            except ValueError:
+                log.exception("Veri okunamadı")
+            log.warning("yalnızca uyarı")  # ERROR altı: gönderilmez
+            log.error("zaten bildirildi", extra={"alert": False})
+            await asyncio.sleep(0.01)
+            log.error("ikinci hata")  # 10 dakika dolmadı: bastırılır
+            log.error("üçüncü hata")
+            now[0] = 601
+            log.error("dördüncü hata")
+            await asyncio.sleep(0.01)
+        finally:
+            root.removeHandler(handler)
+
+    asyncio.run(main())
+    assert len(bot.sent) == 2
+    first, second = (m["text"] for m in bot.sent)
+    assert "Veri okunamadı" in first and "ValueError: &lt;kötü&gt; veri" in first
+    assert "dördüncü hata" in second and "2 hata daha" in second
+
+
+def test_baglanti_hatasi_uyari_degil(caplog):
+    from telegram.error import NetworkError
+
+    context = SimpleNamespace(error=NetworkError("bağlantı koptu"))
+    with caplog.at_level("WARNING", logger="borsa_asistani"):
+        asyncio.run(tg._on_error(None, context))
+    [record] = caplog.records
+    assert record.levelname == "WARNING"
+    context = SimpleNamespace(error=RuntimeError("bozuk"))
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="borsa_asistani"):
+        asyncio.run(tg._on_error(None, context))
+    assert caplog.records[0].levelname == "ERROR"
+
+
+def test_isletim_mesajlari():
+    text = messages.error_alert("x" * 2000, "Hata: <b>", suppressed=3)
+    assert len(text) < 1500 and "&lt;b&gt;" in text and "3 hata daha" in text
+    assert "sürüm 1.0 (abc)" in messages.startup_text("1.0 (abc)", "Günlük döngü kapalı.")
+    assert messages.backup_caption("borsa-1.zip", 20480) == "💾 Yedek: borsa-1.zip (20 KB)"
