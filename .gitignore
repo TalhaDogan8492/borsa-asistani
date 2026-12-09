@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Gizli bilgiler
+.env
+.env.*
+!.env.example
+
+# Yerel veri
+data/
+*.parquet
+*.duckdb
+*.sqlite
+*.db
+
+# Editör / araç dosyaları
+.vscode/
+.idea/
+.claude/
+CLAUDE.md
