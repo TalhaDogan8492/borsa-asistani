@@ -41,11 +41,11 @@ Her faz birkaç küçük adımdan oluşur; her adım = bir dal + bir PR + testle
 **Bitti sayılır:** Boş proje CI'da yeşil, `uv run borsa --help` çalışıyor.
 
 ### Faz 1 — Veri (v0.1)
-- [ ] Ortak veri modeli (enstrüman, günlük mum) ve doğrulama
-- [ ] BIST adaptörü (BIST 100, düzeltilmiş fiyat, istek sınırlama)
-- [ ] Parquet deposu + kaldığı yerden güncelleme
-- [ ] CLI: `borsa data update / status / show`
-- [ ] Veri kalitesi kontrolleri (eksik gün, sıfır hacim, ani sıçrama)
+- [x] Ortak veri modeli (enstrüman, günlük mum) ve doğrulama
+- [x] BIST adaptörü (BIST 100, düzeltilmiş fiyat, istek sınırlama)
+- [x] Parquet deposu + kaldığı yerden güncelleme
+- [x] CLI: `borsa data update / status / show`
+- [x] Veri kalitesi kontrolleri (eksik gün, sıfır hacim, ani sıçrama)
 
 **Bitti sayılır:** Tek komutla BIST 100'ün yıllara yayılan günlük verisi indirilip güncellenebiliyor.
 
