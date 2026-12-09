@@ -71,10 +71,13 @@ Her faz birkaç küçük adımdan oluşur; her adım = bir dal + bir PR + testle
 **Bitti sayılır:** Sistem kendi başına her akşam çalışıp sanal cüzdanı güncelliyor.
 
 ### Faz 4 — Telegram botu (v0.4 · **MVP**)
-- [ ] Günlük rapor: cüzdan değeri, yeni sinyaller, açılan/kapanan pozisyonlar
-- [ ] Anlık uyarılar: stop-loss tetiklendi, güçlü sinyal
-- [ ] Komutlar: `/portfoy`, `/sinyaller`, `/hisse THYAO`, `/performans`
-- [ ] Yalnızca senin sohbet kimliğine yanıt veren güvenlik kontrolü
+- [x] Günlük rapor: cüzdan değeri, yeni sinyaller, açılan/kapanan pozisyonlar
+- [x] Anlık uyarılar: stop-loss tetiklendi, bedelsiz düzeltmesi
+  (yeni alım sinyalleri günlük raporun "sonraki açılışta" bölümünde; veri günlük olduğu için
+  uyarılar da günlük döngüyle birlikte gelir)
+- [x] Komutlar: `/portfoy`, `/sinyaller`, `/hisse THYAO`, `/performans`, `/yardim`
+- [x] Yalnızca senin sohbet kimliğine yanıt veren güvenlik kontrolü
+- [x] CLI: `borsa bot` (komutlar + günlük döngü aynı süreçte), `borsa notify test`
 
 **Bitti sayılır:** Bilgisayarında çalışan asistan, her gün Telegram'dan rapor gönderiyor. → **İlk kullanılabilir sürüm**
 

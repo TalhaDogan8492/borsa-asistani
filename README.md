@@ -96,6 +96,54 @@ Program birkaç gün çalışmazsa sonraki `run` kaçırılan günleri sırayla 
 Portföyler `~/borsa_veri/portfoy.sqlite` dosyasında durur. Nakit temettüler henüz
 hesaba katılmaz.
 
+### Telegram botu
+
+Asistan her işlem günü akşamı Telegram'dan rapor gönderir ve komutlara yanıt verir.
+
+**1. Bot oluştur.** Telegram'da [@BotFather](https://t.me/BotFather)'a `/newbot` yaz, bota bir ad
+ve `_bot` ile biten bir kullanıcı adı ver. Verdiği token'ı (`123456:ABC-...`) `.env` dosyasına yaz:
+
+```bash
+BORSA_TELEGRAM_BOT_TOKEN=123456:ABC-...
+```
+
+**2. Sohbet kimliğini öğren.** Yeni botuna Telegram'dan herhangi bir mesaj gönder, sonra tarayıcıda
+`https://api.telegram.org/bot<TOKEN>/getUpdates` adresini aç (`<TOKEN>` yerine kendi token'ın).
+Yanıttaki `"chat":{"id":123456789,...}` sayısını `.env` dosyasına yaz:
+
+```bash
+BORSA_TELEGRAM_CHAT_ID=123456789
+```
+
+**3. Dene ve başlat.**
+
+```bash
+uv run borsa notify test          # deneme mesajı
+uv run borsa bot                  # komutları dinle + her işlem günü 18:45'te günlük döngü ve rapor
+uv run borsa bot --at 19:00       # farklı saat
+uv run borsa bot --no-schedule    # yalnızca komutlar
+```
+
+`borsa bot` günlük döngüyü kendisi çalıştırdığı için `borsa scheduler` ile birlikte
+çalıştırılmamalıdır. Telegram ayarlıysa `borsa run` ve `borsa scheduler` da raporu gönderir
+(`borsa run --no-notify` ile kapatılır).
+
+| Komut | Yanıt |
+| --- | --- |
+| `/portfoy` (`/portfoy trend`) | Portföy değeri, getirisi, nakit ve pozisyonlar |
+| `/sinyaller` | Son kapanışa göre planlanan, sonraki açılışta uygulanacak emirler |
+| `/hisse THYAO` | Son fiyat, SMA50/200, RSI, ATR, hacim, stratejilerin durumu |
+| `/performans` | Portföy getirisi, aynı dönemde XU100, en büyük düşüş, işlem istatistikleri |
+| `/yardim` | Komut listesi |
+
+Günlük rapor her portföy için değeri ve günlük değişimi, gerçekleşen alış/satışları, kapanan
+işlemlerin kâr/zararını ve sonraki açılışta uygulanacak emirleri içerir. Stop ve bedelsiz
+düzeltmesi gibi olaylar ayrıca "Uyarılar" mesajıyla gelir; gönderilemezse sonraki çalıştırmada
+yeniden denenir.
+
+Bot yalnızca `BORSA_TELEGRAM_CHAT_ID`'deki sohbete yanıt verir; başka birinden gelen mesajlar
+yanıtsız kalır ve loglanır. Bot bilgisayarda çalıştığı sürece yanıt verir (sunucuya taşıma: Faz 6).
+
 ## Geliştirme
 
 ```bash
@@ -121,6 +169,7 @@ CI (lint + test) geçmeden birleştirme yapılmaz.
 | `src/borsa_asistani/trading` | Backtest ve sanal cüzdanın ortak kuralları: risk, emir planı, gerçekleşme |
 | `src/borsa_asistani/backtest` | Backtest motoru, performans ölçütleri, HTML rapor |
 | `src/borsa_asistani/portfolio` | Sanal cüzdan: SQLite veritabanı ve günlük döngü |
+| `src/borsa_asistani/notify` | Telegram: mesaj biçimleri, gönderici, bot komutları |
 | `src/borsa_asistani/cli.py` | `borsa` komut satırı arayüzü |
 | `tests/` | Testler |
 
