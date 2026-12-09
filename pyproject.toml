@@ -10,12 +10,14 @@ authors = [
 ]
 requires-python = ">=3.13"
 dependencies = [
+    "apscheduler>=3.11,<4",
     "borsapy>=0.6.0,<0.7",
     "duckdb>=2.0.1",
     "holidays>=0.110",
     "pandas>=3.1.2",
     "pyarrow>=26.0.1",
     "pydantic-settings>=2.16.4",
+    "sqlalchemy>=2.0",
     "typer>=0.29.3",
     "tzdata>=2026.6",
 ]

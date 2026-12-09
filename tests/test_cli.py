@@ -103,6 +103,39 @@ def test_strategies_ve_backtest(monkeypatch, tmp_path):
     assert runner.invoke(app, ["backtest", "trend", "YOKHISSE", "--no-report"]).exit_code == 1
 
 
+def test_portfoy_komutlari():
+    from datetime import date
+
+    from helpers import make_bars
+
+    from borsa_asistani.core.config import get_settings
+    from borsa_asistani.data.models import Market
+    from borsa_asistani.storage.bars import BarStore
+
+    store = BarStore(get_settings().data_dir)
+    for symbol, step in [("THYAO", 0.5), ("ASELS", 0.3)]:
+        store.write(Market.BIST, symbol, make_bars(date(2025, 1, 1), date(2025, 12, 31), 200, step))
+
+    result = runner.invoke(app, ["portfolio", "create", "deneme", "--strategy", "trend"])
+    assert result.exit_code == 0, result.output
+    assert (
+        runner.invoke(app, ["portfolio", "create", "deneme", "--strategy", "trend"]).exit_code == 2
+    )
+
+    result = runner.invoke(app, ["run", "--no-update"])
+    assert result.exit_code == 0, result.output
+    assert "yarın: alış" in result.output
+
+    result = runner.invoke(app, ["portfolio", "list"])
+    assert "deneme" in result.output
+    result = runner.invoke(app, ["portfolio", "show", "deneme"])
+    assert "Bekleyen emirler" in result.output and "alış" in result.output
+
+    assert runner.invoke(app, ["portfolio", "show", "yok"]).exit_code == 1
+    assert runner.invoke(app, ["portfolio", "delete", "deneme", "--yes"]).exit_code == 0
+    assert "Henüz portföy yok" in runner.invoke(app, ["portfolio", "list"]).output
+
+
 def test_sektor_indirme(monkeypatch):
     from datetime import date
 
