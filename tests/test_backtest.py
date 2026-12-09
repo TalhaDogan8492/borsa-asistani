@@ -10,6 +10,7 @@ from borsa_asistani.backtest.engine import BacktestConfig, run_backtest
 from borsa_asistani.backtest.metrics import series_stats, summarize, trade_stats
 from borsa_asistani.backtest.report import pct, render_html, yearly_returns
 from borsa_asistani.strategies.base import Strategy, make_signals
+from borsa_asistani.trading.risk import RiskConfig
 
 FREE = {"commission_rate": 0.0, "slippage": 0.0}
 
@@ -68,7 +69,9 @@ def test_adima_yuvarlama_aleyhimize():
 def test_duzeltilmis_kucuk_fiyat_adima_yuvarlanmaz():
     bars = flat("A", price=0.4537)
     result = run_backtest(
-        Scripted({"A": [0, 1]}), {"A": bars}, BacktestConfig(max_positions=1, **FREE)
+        Scripted({"A": [0, 1]}),
+        {"A": bars},
+        BacktestConfig(risk=RiskConfig(max_positions=1), **FREE),
     )
     (trade,) = result.trades
     assert trade.entry_price == pytest.approx(0.4537)
@@ -82,7 +85,7 @@ def test_sinyal_ertesi_gun_acilista_uygulanir():
     result = run_backtest(
         Scripted({"A": [1, 2, 3]}),
         {"A": bars},
-        BacktestConfig(initial_cash=1000, max_positions=1, **FREE),
+        BacktestConfig(initial_cash=1000, risk=RiskConfig(max_positions=1), **FREE),
     )
     (trade,) = result.trades
     assert trade.entry_date == bars["date"].iloc[2].date()  # 1. gün sinyal -> 2. gün alış
@@ -99,7 +102,9 @@ def test_komisyon_ve_kayma():
     result = run_backtest(
         Scripted({"A": [0, 1, 2]}),
         {"A": flat("A")},
-        BacktestConfig(initial_cash=1000, max_positions=1, commission_rate=0.01, slippage=0.01),
+        BacktestConfig(
+            initial_cash=1000, risk=RiskConfig(max_positions=1), commission_rate=0.01, slippage=0.01
+        ),
     )
     (trade,) = result.trades
     assert trade.entry_price == pytest.approx(10.10)  # 10 * 1.01
@@ -113,7 +118,9 @@ def test_kilitli_gunde_islem_yapilmaz():
     bars = flat("A")
     bars.loc[1, ["high", "low"]] = 10.0  # 1. gün tavan/taban kilidi
     result = run_backtest(
-        Scripted({"A": list(range(10))}), {"A": bars}, BacktestConfig(max_positions=1, **FREE)
+        Scripted({"A": list(range(10))}),
+        {"A": bars},
+        BacktestConfig(risk=RiskConfig(max_positions=1), **FREE),
     )
     assert result.trades[0].entry_date == bars["date"].iloc[2].date()
 
@@ -121,7 +128,9 @@ def test_kilitli_gunde_islem_yapilmaz():
 def test_pozisyon_siniri_ve_skor_sirasi():
     universe = {s: flat(s) for s in ["A", "B", "C"]}
     strategy = Scripted({s: list(range(10)) for s in universe}, scores={"A": 1, "B": 3, "C": 2})
-    result = run_backtest(strategy, universe, BacktestConfig(max_positions=2, **FREE))
+    result = run_backtest(
+        strategy, universe, BacktestConfig(risk=RiskConfig(max_positions=2), **FREE)
+    )
     assert sorted(t.symbol for t in result.trades) == ["B", "C"]
     assert all(t.exit_date is None for t in result.trades)  # dönem sonunda hâlâ açık
     assert result.exposure.iloc[-1] == pytest.approx(1.0, abs=0.01)
@@ -141,7 +150,7 @@ def test_baslangic_tarihi_ve_nakit_korunur():
 
 def test_gecersiz_ayarlar():
     with pytest.raises(ValueError):
-        BacktestConfig(max_positions=0)
+        RiskConfig(max_positions=0)
     with pytest.raises(ValueError):
         run_backtest(Scripted({}), {})
 
@@ -173,7 +182,7 @@ def test_islem_olcutleri_ve_rapor():
     result = run_backtest(
         Scripted({"A": [0, 1, 4, 5, 6]}),
         {"A": a},
-        BacktestConfig(initial_cash=1000, max_positions=1, **FREE),
+        BacktestConfig(initial_cash=1000, risk=RiskConfig(max_positions=1), **FREE),
     )
     stats = trade_stats(result)
     # 0-1. günler: 1. gün al, 3. gün sat; 4-6. günler: 5. gün al, 8. gün sat
@@ -204,3 +213,34 @@ def test_yillik_getiri_ve_bicim():
     }
     assert pct(0.1234) == "%12,3"
     assert pct(-0.05) == "-%5,0"
+
+
+def test_stop_loss_ve_bekleme_suresi():
+    bars = flat("A", price=100.0, days=10)
+    bars["high"], bars["low"] = 101.0, 99.0  # ATR ~ 2
+    bars.loc[4, ["open", "close"]] = 97.0  # stopun (96) üstünde açılış
+    bars.loc[4, "low"] = 80.0  # gün içinde sert düşüş
+    bars.loc[4, "high"] = 98.0
+    risk = RiskConfig(max_positions=1, stop_atr=2, atr_period=2, cooldown_days=3)
+    result = run_backtest(
+        Scripted({"A": list(range(2, 10))}), {"A": bars}, BacktestConfig(risk=risk, **FREE)
+    )
+    first, *rest = result.trades
+    assert first.entry_date == bars["date"].iloc[3].date()  # 2. gün sinyal (ATR hazır)
+    assert first.reason == "stop"
+    assert first.exit_date == bars["date"].iloc[4].date()
+    assert first.exit_price == pytest.approx(96.0)  # 100 - 2*2
+    # bekleme süresi: 4. gün stop -> 5,6,7. günler girilmez, 8. gün yeniden alınır
+    assert rest and rest[0].entry_date == bars["date"].iloc[8].date()
+
+
+def test_sektor_siniri_backtestte():
+    universe = {s: flat(s) for s in ["A", "B", "C"]}
+    strategy = Scripted({s: list(range(10)) for s in universe}, scores={"A": 3, "B": 2, "C": 1})
+    result = run_backtest(
+        strategy,
+        universe,
+        BacktestConfig(risk=RiskConfig(max_positions=3, max_per_sector=1), **FREE),
+        sectors={"A": "Banka", "B": "Banka", "C": "Enerji"},
+    )
+    assert sorted(t.symbol for t in result.trades) == ["A", "C"]

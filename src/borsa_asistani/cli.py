@@ -1,5 +1,7 @@
 """Komut satırı arayüzü: `uv run borsa --help`."""
 
+import logging
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
@@ -18,14 +20,32 @@ from borsa_asistani.data.bist import BistSource
 from borsa_asistani.data.models import Market
 from borsa_asistani.data.quality import Severity, check_bars
 from borsa_asistani.data.updater import UpdateResult, UpdateStatus, update_many, update_symbol
+from borsa_asistani.portfolio.db import db_path, open_db
+from borsa_asistani.portfolio.manager import (
+    PortfolioError,
+    SessionReport,
+    create_portfolio,
+    equity_of,
+    get_portfolio,
+    list_portfolios,
+    run_portfolio,
+)
 from borsa_asistani.storage.bars import BarStore
+from borsa_asistani.storage.instruments import load_instruments, load_sectors, save_instruments
 from borsa_asistani.strategies import STRATEGIES, get_strategy
+from borsa_asistani.trading.risk import RiskConfig
 
 app = typer.Typer(
     help="BIST üzerinde sanal cüzdanla çalışan kişisel borsa asistanı.",
     no_args_is_help=True,
     add_completion=False,
 )
+#: Backtest ve sanal portföy için ortak varsayılan risk ayarları. 2014-2026 BIST 100
+#: denemesinde ATR stop'u trend stratejisinin getirisini her ayarda düşürdü (çıkışı zaten
+#: strateji yapıyor), sektör sınırı 3 ise iyileştirdi; bu yüzden stop isteğe bağlı.
+DEFAULT_STOP_ATR = None
+DEFAULT_SECTOR_LIMIT = 3
+
 data_app = typer.Typer(help="Fiyat verisini indir, güncelle ve denetle.", no_args_is_help=True)
 app.add_typer(data_app, name="data")
 
@@ -231,6 +251,13 @@ def backtest(
     ] = None,
     cash: Annotated[float | None, typer.Option(help="Başlangıç nakdi (TL)")] = None,
     max_positions: Annotated[int, typer.Option(min=1, help="Aynı anda en fazla pozisyon")] = 10,
+    stop_atr: Annotated[
+        float | None,
+        typer.Option(help="Stop-loss: alış fiyatının bu kadar ATR altı (ör. 3); varsayılan yok"),
+    ] = DEFAULT_STOP_ATR,
+    sector_limit: Annotated[
+        int | None, typer.Option(help="Aynı sektörden en fazla hisse (sektör verisi gerekir)")
+    ] = DEFAULT_SECTOR_LIMIT,
     commission: Annotated[float | None, typer.Option(help="Komisyon oranı, ör. 0.0015")] = None,
     slippage: Annotated[float | None, typer.Option(help="Kayma oranı, ör. 0.001")] = None,
     report: Annotated[Path | None, typer.Option(help="HTML raporun yolu")] = None,
@@ -242,7 +269,11 @@ def backtest(
         chosen = get_strategy(strategy)
         config = BacktestConfig(
             initial_cash=cash if cash is not None else float(settings.initial_cash),
-            max_positions=max_positions,
+            risk=RiskConfig(
+                max_positions=max_positions,
+                stop_atr=stop_atr,
+                max_per_sector=sector_limit,
+            ),
             commission_rate=commission if commission is not None else settings.commission_rate,
             slippage=slippage if slippage is not None else settings.slippage,
             start=start.date() if start else None,
@@ -270,7 +301,12 @@ def backtest(
     typer.echo(f"{chosen.title}: {len(universe)} hisse üzerinde deneniyor...")
     try:
         result = run_backtest(
-            chosen, universe, config, benchmark=bench, benchmark_name=settings.benchmark
+            chosen,
+            universe,
+            config,
+            benchmark=bench,
+            benchmark_name=settings.benchmark,
+            sectors=load_sectors(settings.data_dir),
         )
     except ValueError as exc:
         typer.echo(str(exc), err=True)
@@ -298,3 +334,270 @@ def backtest(
         path = report or settings.data_dir / "reports" / f"backtest-{chosen.name}-{stamp}.html"
         write_report(result, path, title=f"Backtest: {chosen.title}")
         typer.echo(f"Rapor: {path}")
+
+
+# --- borsa data sectors ---------------------------------------------------------
+
+
+@data_app.command("sectors")
+def data_sectors() -> None:
+    """Depodaki hisselerin sektör bilgisini indir (sektör sınırı kuralı için)."""
+    store = _store()
+    symbols = store.symbols(Market.BIST)
+    if not symbols:
+        typer.echo("Depo boş. Önce: borsa data update")
+        raise typer.Exit(1)
+    source = _source()
+    instruments = load_instruments(get_settings().data_dir)
+    typer.echo(f"{len(symbols)} hissenin sektörü alınıyor (hisse başına birkaç saniye)...")
+    failed = []
+    for n, symbol in enumerate(symbols, 1):
+        try:
+            sector = source.fetch_sector(symbol)
+        except DataSourceError as exc:
+            failed.append(symbol)
+            typer.echo(f"  [{n}/{len(symbols)}] {symbol:<8} HATA: {exc}", err=True)
+            continue
+        instruments.setdefault(symbol, {})["sector"] = sector or ""
+        typer.echo(f"  [{n}/{len(symbols)}] {symbol:<8} {sector or '(bilinmiyor)'}")
+    path = save_instruments(get_settings().data_dir, instruments)
+    counts = Counter(info.get("sector") or "(bilinmiyor)" for info in instruments.values())
+    for sector, count in counts.most_common():
+        typer.echo(f"  {count:>3}  {sector}")
+    typer.echo(f"Kaydedildi: {path}" + (f" · hatalı: {' '.join(failed)}" if failed else ""))
+
+
+# --- borsa portfolio --------------------------------------------------------------
+
+portfolio_app = typer.Typer(help="Sanal cüzdanları (paper trading) yönet.", no_args_is_help=True)
+app.add_typer(portfolio_app, name="portfolio")
+
+
+def _db():
+    return open_db(db_path(get_settings().data_dir))()
+
+
+def _require(db, name: str):
+    portfolio = get_portfolio(db, name)
+    if portfolio is None:
+        typer.echo(f"'{name}' adında portföy yok. Mevcutlar: borsa portfolio list", err=True)
+        raise typer.Exit(1)
+    return portfolio
+
+
+@portfolio_app.command("create")
+def portfolio_create(
+    name: Annotated[str, typer.Argument(help="Portföy adı, ör. trend")],
+    strategy: Annotated[str, typer.Option(help="Strateji (bkz. borsa strategies)")],
+    cash: Annotated[float | None, typer.Option(help="Başlangıç nakdi (TL)")] = None,
+    max_positions: Annotated[int, typer.Option(min=1, help="En fazla pozisyon")] = 10,
+    stop_atr: Annotated[
+        float | None,
+        typer.Option(help="Stop-loss: alış fiyatının bu kadar ATR altı (ör. 3); varsayılan yok"),
+    ] = DEFAULT_STOP_ATR,
+    sector_limit: Annotated[
+        int | None, typer.Option(help="Sektör başına en fazla hisse (sektör verisi gerekir)")
+    ] = DEFAULT_SECTOR_LIMIT,
+) -> None:
+    """Yeni bir sanal portföy oluştur."""
+    settings = get_settings()
+    try:
+        risk = RiskConfig(
+            max_positions=max_positions,
+            stop_atr=stop_atr,
+            max_per_sector=sector_limit,
+        )
+        with _db() as db:
+            portfolio = create_portfolio(
+                db,
+                name=name,
+                strategy=strategy.lower(),
+                initial_cash=cash if cash is not None else float(settings.initial_cash),
+                risk=risk,
+                commission_rate=settings.commission_rate,
+                slippage=settings.slippage,
+            )
+    except (ValueError, PortfolioError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(
+        f"'{portfolio.name}' oluşturuldu: {portfolio.strategy}, {num(portfolio.initial_cash)} TL. "
+        "İlk emirler için: borsa run"
+    )
+
+
+@portfolio_app.command("list")
+def portfolio_list() -> None:
+    """Tüm portföylerin özeti."""
+    with _db() as db:
+        portfolios = list_portfolios(db)
+        if not portfolios:
+            typer.echo("Henüz portföy yok. Oluşturmak için: borsa portfolio create")
+            return
+        typer.echo(f"{'AD':<14}{'STRATEJİ':<10}{'DEĞER (TL)':>14}{'GETİRİ':>10}  POZ  SON GÜN")
+        for p in portfolios:
+            equity = equity_of(p)
+            change = pct(equity / p.initial_cash - 1)
+            typer.echo(
+                f"{p.name:<14}{p.strategy:<10}{num(equity):>14}{change:>10}  "
+                f"{len(p.positions):>3}  {p.last_session or '-'}"
+            )
+
+
+@portfolio_app.command("show")
+def portfolio_show(name: Annotated[str, typer.Argument(help="Portföy adı")]) -> None:
+    """Pozisyonlar, bekleyen emirler ve son işlemler."""
+    with _db() as db:
+        p = _require(db, name)
+        equity = equity_of(p)
+        typer.echo(f"{p.name} · {p.strategy} · son işlenen gün: {p.last_session or '-'}")
+        typer.echo(
+            f"Değer {num(equity)} TL ({pct(equity / p.initial_cash - 1)}) · "
+            f"nakit {num(p.cash)} TL · risk: {p.risk}"
+        )
+        typer.echo("\nPozisyonlar:")
+        if not p.positions:
+            typer.echo("  (yok)")
+        for pos in p.positions:
+            change = pos.mark_price / pos.entry_price - 1
+            stop = f"{pos.stop_price:.2f}" if pos.stop_price else "-"
+            typer.echo(
+                f"  {pos.symbol:<8} {pos.shares:>7} lot  alış {pos.entry_price:>9.2f} "
+                f"({pos.entry_date})  son {pos.mark_price:>9.2f}  {pct(change):>8}  stop {stop}"
+            )
+        typer.echo("\nBekleyen emirler (sonraki açılışta):")
+        if not p.pending_orders:
+            typer.echo("  (yok)")
+        for order in p.pending_orders:
+            budget = f" ~{num(order.budget)} TL" if order.budget else ""
+            typer.echo(f"  {order.side:<6} {order.symbol:<8}{budget}")
+        typer.echo("\nSon işlemler:")
+        if not p.trades:
+            typer.echo("  (yok)")
+        for t in p.trades[-10:]:
+            typer.echo(
+                f"  {t.symbol:<8} {t.entry_date} → {t.exit_date}  {num(t.pnl):>10} TL "
+                f"{pct(t.return_pct):>8}  ({t.reason})"
+            )
+
+
+@portfolio_app.command("delete")
+def portfolio_delete(
+    name: Annotated[str, typer.Argument(help="Portföy adı")],
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Onay sorma")] = False,
+) -> None:
+    """Portföyü ve tüm geçmişini sil."""
+    with _db() as db:
+        portfolio = _require(db, name)
+        if not yes:
+            typer.confirm(f"'{name}' ve tüm geçmişi silinsin mi?", abort=True)
+        db.delete(portfolio)
+        db.commit()
+    typer.echo(f"'{name}' silindi.")
+
+
+# --- borsa run / scheduler ----------------------------------------------------------
+
+
+def _print_session(report: SessionReport) -> None:
+    typer.echo(f"  [{report.portfolio}] {report.session} · değer {num(report.equity)} TL")
+    for order in report.filled:
+        typer.echo(f"      {order.side} {order.symbol} {order.shares} lot @ {order.fill_price:.2f}")
+    for trade in report.closed:
+        typer.echo(
+            f"      kapandı {trade.symbol}: {num(trade.pnl)} TL "
+            f"({pct(trade.return_pct)}, {trade.reason})"
+        )
+    for event in report.events:
+        if event.kind != "stop":
+            typer.echo(f"      ! {event.message}")
+    if report.planned:
+        plans = ", ".join(f"{o.side} {o.symbol}" for o in report.planned)
+        typer.echo(f"      yarın: {plans}")
+
+
+def run_cycle(update: bool = True, only: str | None = None) -> list[SessionReport]:
+    """Veriyi güncelle ve portföyleri son kesinleşmiş güne kadar işle."""
+    settings = get_settings()
+    store = _store()
+    if update:
+        source = _source()
+        try:
+            targets = [i.symbol for i in source.list_instruments()]
+        except DataSourceError as exc:
+            typer.echo(f"Hisse listesi alınamadı, kayıtlı hisseler güncelleniyor: {exc}", err=True)
+            targets = store.symbols(Market.BIST)
+        typer.echo(f"Veri güncelleniyor ({len(targets)} hisse)...")
+        results = update_many(source, store, targets)
+        failed = [r.symbol for r in results if r.status is UpdateStatus.FAILED]
+        update_symbol(_source(Market.INDEX), store, settings.benchmark)
+        if failed:
+            typer.echo(f"Güncellenemeyen: {' '.join(failed)}", err=True)
+
+    until = clock.last_completed_session()
+    reports: list[SessionReport] = []
+    with _db() as db:
+        portfolios = [p for p in list_portfolios(db) if only is None or p.name == only]
+        if not portfolios:
+            typer.echo("İşlenecek portföy yok. Oluşturmak için: borsa portfolio create")
+            return reports
+        sectors = load_sectors(settings.data_dir)
+        for portfolio in portfolios:
+            try:
+                done = run_portfolio(db, portfolio, store, until, sectors)
+            except PortfolioError as exc:
+                typer.echo(f"  [{portfolio.name}] {exc}", err=True)
+                continue
+            if not done:
+                typer.echo(f"  [{portfolio.name}] güncel (son gün {portfolio.last_session})")
+            for report in done:
+                _print_session(report)
+            reports.extend(done)
+    return reports
+
+
+@app.command()
+def run(
+    no_update: Annotated[
+        bool, typer.Option("--no-update", help="Veriyi güncellemeden yalnızca portföyleri işle")
+    ] = False,
+    portfolio: Annotated[str | None, typer.Option(help="Yalnızca bu portföy")] = None,
+) -> None:
+    """Günlük döngü: veri güncelle, emirleri gerçekleştir, stopları denetle, yeni emir planla."""
+    run_cycle(update=not no_update, only=portfolio)
+
+
+@app.command()
+def scheduler(
+    at: Annotated[
+        str, typer.Option(help="Her işlem günü çalışma saati (İstanbul, SS:DD)")
+    ] = "18:45",
+) -> None:
+    """Günlük döngüyü her işlem günü belirtilen saatte kendiliğinden çalıştır (Ctrl+C ile durur)."""
+    from apscheduler.schedulers.blocking import BlockingScheduler
+    from apscheduler.triggers.cron import CronTrigger
+
+    try:
+        hour, minute = (int(part) for part in at.split(":"))
+    except ValueError as exc:
+        typer.echo("Saat SS:DD biçiminde olmalı, ör. 18:45", err=True)
+        raise typer.Exit(2) from exc
+
+    def job() -> None:
+        if not clock.is_trading_day(clock.today()):
+            typer.echo(f"{clock.today()}: borsa kapalı, atlandı.")
+            return
+        try:
+            run_cycle()
+        except Exception:  # zamanlayıcı tek bir hatada durmasın
+            logging.getLogger("borsa_asistani").exception("Günlük döngü başarısız")
+
+    sched = BlockingScheduler(timezone=clock.BIST_TZ)
+    sched.add_job(
+        job, CronTrigger(day_of_week="mon-fri", hour=hour, minute=minute, timezone=clock.BIST_TZ)
+    )
+    typer.echo(f"Zamanlayıcı başladı: hafta içi her gün {at} (İstanbul). Durdurmak için Ctrl+C.")
+    try:
+        sched.start()
+    except (KeyboardInterrupt, SystemExit):
+        typer.echo("Zamanlayıcı durdu.")

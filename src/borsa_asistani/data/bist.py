@@ -93,6 +93,16 @@ class BistSource:
             for item in components
         ]
 
+    def fetch_sector(self, symbol: str) -> str | None:
+        """Hissenin sektörü (ör. "ULAŞTIRMA VE DEPOLAMA"); bilinmiyorsa None."""
+        self._throttle()
+        try:
+            info = self.client.Ticker(symbol).info
+            sector = info.get("sector") if hasattr(info, "get") else None
+        except Exception as exc:
+            raise DataSourceError(f"{symbol} sektörü alınamadı: {exc}") from exc
+        return str(sector).strip() or None if sector else None
+
     def fetch_bars(self, symbol: str, start: date | None = None) -> pd.DataFrame:
         """`start` gününden (verilmezse en eski günden) bugüne kesinleşmiş günlük fiyatlar."""
         self._throttle()

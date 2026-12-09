@@ -61,10 +61,12 @@ Her faz birkaç küçük adımdan oluşur; her adım = bir dal + bir PR + testle
 **Bitti sayılır:** Bir stratejinin geçmiş performansı endeksle karşılaştırmalı raporlanabiliyor.
 
 ### Faz 3 — Sanal cüzdan ve risk (v0.3)
-- [ ] Sanal aracı kurum: emir, gerçekleşme, komisyon, BIST fiyat adımları
-- [ ] Cüzdan: nakit, pozisyonlar, günlük değer geçmişi (SQLite)
-- [ ] Risk kuralları: pozisyon büyüklüğü, stop-loss, maks. pozisyon sayısı, sektör sınırı
-- [ ] Günlük döngü: veri güncelle → sinyal üret → risk süz → sanal işlem → kaydet
+- [x] Sanal aracı kurum: emir, gerçekleşme, komisyon, BIST fiyat adımları
+- [x] Cüzdan: nakit, pozisyonlar, günlük değer geçmişi (SQLite)
+- [x] Risk kuralları: pozisyon büyüklüğü, stop-loss, maks. pozisyon sayısı, sektör sınırı
+- [x] Günlük döngü: veri güncelle → sinyal üret → risk süz → sanal işlem → kaydet
+  (backtest ile aynı planlama ve gerçekleşme kodunu kullanır; kaçırılan günleri telafi eder,
+  bedelsiz/bölünmede pozisyonu düzeltir; nakit temettü henüz hesaba katılmıyor)
 
 **Bitti sayılır:** Sistem kendi başına her akşam çalışıp sanal cüzdanı güncelliyor.
 

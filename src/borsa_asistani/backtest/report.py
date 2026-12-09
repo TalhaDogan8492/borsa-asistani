@@ -122,7 +122,7 @@ def _trades_table(result: BacktestResult, limit: int = 300) -> str:
         "<tr>"
         f"<td>{_esc(t.symbol)}</td><td>{t.entry_date}</td><td>{num(t.entry_price, 2)}</td>"
         f"<td>{t.exit_date or 'açık'}</td><td>{num(t.exit_price, 2)}</td>"
-        f"<td>{num(t.shares)}</td><td>{t.days}</td>"
+        f"<td>{num(t.shares)}</td><td>{t.days}</td><td>{_esc(t.reason or '')}</td>"
         f'<td class="{"pos" if t.pnl > 0 else "neg"}">{num(t.pnl)}</td>'
         f"<td>{pct(t.return_pct)}</td>"
         "</tr>"
@@ -135,7 +135,7 @@ def _trades_table(result: BacktestResult, limit: int = 300) -> str:
     )
     return (
         "<table class='trades'><thead><tr><th>Hisse</th><th>Alış</th><th>Alış fiyatı</th>"
-        "<th>Satış</th><th>Satış fiyatı</th><th>Lot</th><th>Gün</th><th>Kâr/zarar (TL)</th>"
+        "<th>Satış</th><th>Satış fiyatı</th><th>Lot</th><th>Gün</th><th>Neden</th><th>Kâr/zarar (TL)</th>"
         f"<th>Getiri</th></tr></thead><tbody>{rows}</tbody></table>{note}"
     )
 
@@ -343,6 +343,15 @@ def _legend(result: BacktestResult) -> str:
     return f'<div class="legend">{"".join(items)}</div>'
 
 
+def _risk_text(cfg) -> str:
+    risk = cfg.risk
+    parts = [f"en fazla {risk.max_positions} pozisyon"]
+    parts.append(f"stop {num(risk.stop_atr, 1)}×ATR" if risk.stop_atr else "stop yok")
+    if risk.max_per_sector:
+        parts.append(f"sektör başına en fazla {risk.max_per_sector}")
+    return " · ".join(parts)
+
+
 def render_html(result: BacktestResult, title: str | None = None) -> str:
     report = summarize(result)
     cfg = result.config
@@ -362,7 +371,7 @@ def render_html(result: BacktestResult, title: str | None = None) -> str:
 <h1>{_esc(title)}</h1>
 <p class="subtitle">{report.start} – {report.end} · {len(result.symbols)} hisse ·
 parametreler: {_esc(params)}</p>
-<p class="subtitle">Başlangıç {num(cfg.initial_cash)} TL · en fazla {cfg.max_positions} pozisyon ·
+<p class="subtitle">Başlangıç {num(cfg.initial_cash)} TL · {_esc(_risk_text(cfg))} ·
 komisyon {pct(cfg.commission_rate, 2)} · kayma {pct(cfg.slippage, 2)} · işlemler sinyalin ertesi
 günü açılışta</p>
 <div class="tiles">{_tiles(report)}</div>
