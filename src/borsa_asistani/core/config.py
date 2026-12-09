@@ -35,6 +35,12 @@ class Settings(BaseSettings):
     initial_cash: Decimal = Field(
         default=Decimal("100000"), gt=0, description="Sanal cüzdan başlangıç bakiyesi (TL)"
     )
+    bist_universe: str = Field(
+        default="XU100", description="Takip edilen hisseleri belirleyen endeks"
+    )
+    request_interval: float = Field(
+        default=0.5, ge=0, description="Veri kaynağına iki istek arasındaki en kısa süre (sn)"
+    )
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: str | None = None
 
