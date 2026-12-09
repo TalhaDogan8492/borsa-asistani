@@ -92,11 +92,11 @@ Her faz birkaç küçük adımdan oluşur; her adım = bir dal + bir PR + testle
 **Bitti sayılır:** Tarayıcıdan portföy ve grafikler izlenebiliyor.
 
 ### Faz 6 — Sunucuya taşıma (v1.0)
-- [ ] Dockerfile + `docker-compose.yml` (bot, zamanlayıcı, web)
-- [ ] Sunucu kararı (VPS / ev makinesi) ve kurulum
-- [ ] GitHub Actions ile otomatik dağıtım
-- [ ] HTTPS (Caddy), gizli bilgilerin yönetimi
-- [ ] Günlük yedekleme, sağlık kontrolü, hata olunca Telegram'a uyarı
+- [x] Dockerfile + `docker-compose.yml` (bot, zamanlayıcı, web)
+- [ ] Sunucu kararı (VPS / ev makinesi) ve kurulum — rehber hazır: [docs/SUNUCU.md](docs/SUNUCU.md)
+- [x] GitHub Actions ile otomatik dağıtım
+- [x] HTTPS (Caddy), gizli bilgilerin yönetimi
+- [x] Günlük yedekleme, sağlık kontrolü, hata olunca Telegram'a uyarı
 
 **Bitti sayılır:** Asistan 7/24 sunucuda çalışıyor, `main`'e giren her değişiklik otomatik yayına çıkıyor.
 
