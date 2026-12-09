@@ -704,3 +704,63 @@ def bot(
     typer.echo(f"Bot başladı ({schedule}). Durdurmak için Ctrl+C.")
     application.run_polling(drop_pending_updates=True)
     typer.echo("Bot durdu.")
+
+
+# --- borsa web ------------------------------------------------------------------------
+
+web_app = typer.Typer(
+    help="Web panelini başlat (alt komut verilmezse) veya parolasını ayarla.",
+    invoke_without_command=True,
+)
+app.add_typer(web_app, name="web")
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+
+
+@web_app.callback()
+def web(
+    ctx: typer.Context,
+    host: Annotated[str | None, typer.Option(help="Dinlenecek adres (varsayılan ayardan)")] = None,
+    port: Annotated[int | None, typer.Option(help="Port (varsayılan ayardan, 8000)")] = None,
+    no_auth: Annotated[
+        bool, typer.Option("--no-auth", help="Parola sorma (yalnızca 127.0.0.1 üzerinde)")
+    ] = False,
+) -> None:
+    """Web panelini başlat: http://127.0.0.1:8000 (Ctrl+C ile durur)."""
+    if ctx.invoked_subcommand is not None:
+        return
+    import uvicorn
+
+    from borsa_asistani.web.app import create_app
+
+    settings = get_settings()
+    host = host or settings.web_host
+    port = port or settings.web_port
+    if no_auth and host not in LOOPBACK:
+        typer.echo("--no-auth yalnızca 127.0.0.1 üzerinde kullanılabilir.", err=True)
+        raise typer.Exit(2)
+    try:
+        application = create_app(settings, auth=not no_auth)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from exc
+    shown = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
+    typer.echo(f"Web paneli: http://{shown}:{port}  (durdurmak için Ctrl+C)")
+    uvicorn.run(application, host=host, port=port, log_level="warning")
+
+
+@web_app.command("password")
+def web_password() -> None:
+    """Parola özeti ve oturum anahtarı üret (.env dosyasına yazılacak satırlar)."""
+    import secrets
+
+    from borsa_asistani.web.auth import hash_password
+
+    password = typer.prompt("Yeni parola", hide_input=True, confirmation_prompt="Tekrar")
+    try:
+        encoded = hash_password(password)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from exc
+    typer.echo("\n.env dosyasına şu satırları ekleyin (varsa eskilerini değiştirin):\n")
+    typer.echo(f"BORSA_WEB_PASSWORD_HASH={encoded}")
+    typer.echo(f"BORSA_WEB_SECRET_KEY={secrets.token_urlsafe(32)}")

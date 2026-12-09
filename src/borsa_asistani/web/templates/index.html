@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% from "_macros.html" import chart_box, chart_script, side %}
+{% block title %}Özet{% endblock %}
+{% block head %}{% if cards %}{{ chart_script() }}{% endif %}{% endblock %}
+{% block content %}
+<h1>Özet</h1>
+{% if not cards %}
+<div class="card empty">
+  <h2>Henüz portföy yok</h2>
+  <p class="muted">Bilgisayarda bir sanal portföy oluşturup günlük döngüyü çalıştırın:</p>
+  <pre>uv run borsa portfolio create trend --strategy trend
+uv run borsa run</pre>
+</div>
+{% else %}
+<div class="cards">
+  {% for card in cards %}
+  {% set p, s = card.portfolio, card.stats %}
+  <a class="card portfolio-card" href="/portfoy/{{ p.name | urlencode }}">
+    <div class="card-head">
+      <span class="card-title">{{ p.name }}</span>
+      <span class="badge">{{ p.strategy }}</span>
+    </div>
+    <div class="big">{{ s.equity | num }} TL</div>
+    <div class="row-stats">
+      <span>Günlük <b class="{{ s.day_change | tone }}">{{ s.day_change | spct }}</b></span>
+      <span>Toplam <b class="{{ s.total_return | tone }}">{{ s.total_return | spct }}</b></span>
+      {% if s.benchmark_return is not none %}
+      <span>XU100 <b class="{{ s.benchmark_return | tone }}">{{ s.benchmark_return | spct }}</b></span>
+      {% endif %}
+    </div>
+    <div class="muted small">{{ p.positions | length }} pozisyon · son gün {{ p.last_session | day }}</div>
+  </a>
+  {% endfor %}
+</div>
+
+<section class="card">
+  <h2 class="card-title">Getiri: portföyler ve endeks</h2>
+  <p class="muted small">Her portföyün başlangıcından bu yana yüzde getirisi; endeks en eski portföyün ilk gününden itibaren.</p>
+  {{ chart_box("ozet-grafik", chart) }}
+</section>
+
+<div class="grid-2">
+  <section class="card">
+    <h2 class="card-title">Sonraki açılışta</h2>
+    {% if pending %}
+    <table>
+      <thead><tr><th>Portföy</th><th>Emir</th><th>Hisse</th><th class="num">Tutar</th></tr></thead>
+      <tbody>
+      {% for name, order in pending %}
+      <tr>
+        <td>{{ name }}</td><td>{{ side(order) }}</td>
+        <td><a href="/hisse/{{ order.symbol }}">{{ order.symbol }}</a></td>
+        <td class="num">{{ (order.budget | num ~ " TL") if order.budget else "tümü" }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}<p class="muted">Bekleyen emir yok.</p>{% endif %}
+  </section>
+  <section class="card">
+    <h2 class="card-title">Son olaylar</h2>
+    {% if events %}
+    <ul class="events">
+      {% for name, event in events %}
+      <li><span class="badge {{ event.kind }}">{{ event.kind }}</span>
+        <span class="muted small">{{ name }} · {{ event.day | day }}</span><br>{{ event.message }}</li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="muted">Henüz olay yok.</p>{% endif %}
+  </section>
+</div>
+{% endif %}
+{% endblock %}

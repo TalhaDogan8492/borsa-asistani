@@ -50,6 +50,17 @@ class Settings(BaseSettings):
     )
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: str | None = None
+    web_password_hash: SecretStr | None = Field(
+        default=None, description="Web paneli parola özeti (`borsa web password` ile üretilir)"
+    )
+    web_secret_key: SecretStr | None = Field(
+        default=None, description="Oturum çerezini imzalayan anahtar (boşsa her açılışta yenilenir)"
+    )
+    web_host: str = Field(default="127.0.0.1", description="Web panelinin dinlediği adres")
+    web_port: int = Field(default=8000, ge=1, le=65535)
+    web_secure_cookie: bool = Field(
+        default=False, description="Oturum çerezi yalnızca HTTPS ile gönderilsin (sunucuda: true)"
+    )
 
     @property
     def log_dir(self) -> Path:

@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% from "_macros.html" import chart_box, chart_script, tile, side %}
+{% block title %}{{ symbol }}{% endblock %}
+{% block head %}{{ chart_script() }}{% endblock %}
+{% block content %}
+{% set s = snap %}
+<p class="crumb"><a href="/hisseler">Hisseler</a> /</p>
+<h1>{{ symbol }} {% if sector %}<span class="badge">{{ sector }}</span>{% endif %}</h1>
+<p class="lead"><b>{{ s.close | num(2) }}</b>
+  <span class="{{ s.change | tone }}">{{ s.change | spct }}</span>
+  <span class="muted small">· {{ s.day | day }} kapanışı</span></p>
+
+<section class="card">
+  {{ chart_box("hisse-grafik", chart, "tall") }}
+  <p class="muted small">Mum grafiği, SMA50 ve SMA200; alt bölmede hacim. Oklar portföylerdeki gerçekleşen alış/satışlar.
+    Fiyatlar bölünme/bedelsiz için düzeltilmiştir.</p>
+</section>
+
+<div class="tiles">
+  {{ tile("SMA50", s.sma50 | num(2), ("fiyat üstünde" if s.close > s.sma50 else "fiyat altında") if s.sma50 == s.sma50 else "") }}
+  {{ tile("SMA200", s.sma200 | num(2), ("fiyat üstünde" if s.close > s.sma200 else "fiyat altında") if s.sma200 == s.sma200 else "") }}
+  {{ tile("RSI(14)", s.rsi14 | num(1), "RSI(2) " ~ (s.rsi2 | num(1))) }}
+  {{ tile("ATR(14)", s.atr14 | num(2), "fiyatın " ~ (s.atr_pct | pct)) }}
+  {{ tile("Hacim / 20 gün ort.", s.volume_ratio | num(2)) }}
+</div>
+
+<div class="grid-2">
+  <section class="card">
+    <h2 class="card-title">Stratejiler (varsayılan ayarlar)</h2>
+    <ul class="plain">
+      {% for st in s.strategies %}
+      <li>{% if st.hold %}<span class="badge pos">tut / al bölgesinde</span>{% else %}<span class="badge">dışarıda</span>{% endif %}
+        {{ st.title }} <span class="muted small">({{ st.name }})</span></li>
+      {% endfor %}
+    </ul>
+  </section>
+  <section class="card">
+    <h2 class="card-title">Portföylerde</h2>
+    {% if holdings %}
+    <table>
+      <thead><tr><th>Portföy</th><th class="num">Lot</th><th>Alış</th><th class="num">Değişim</th></tr></thead>
+      <tbody>
+      {% for name, pos in holdings %}
+      {% set change = pos.mark_price / pos.entry_price - 1 %}
+      <tr><td><a href="/portfoy/{{ name | urlencode }}">{{ name }}</a></td>
+        <td class="num">{{ pos.shares | num }}</td>
+        <td>{{ pos.entry_date | day }} @ {{ pos.entry_price | num(2) }}</td>
+        <td class="num {{ change | tone }}">{{ change | spct }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}<p class="muted">Hiçbir portföyde yok.</p>{% endif %}
+  </section>
+</div>
+
+{% if fills %}
+<section class="card">
+  <h2 class="card-title">Gerçekleşen emirler</h2>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Gün</th><th>Portföy</th><th>Emir</th><th class="num">Lot</th><th class="num">Fiyat</th><th>Neden</th></tr></thead>
+    <tbody>
+    {% for name, order in fills %}
+    <tr><td>{{ order.fill_date | day }}</td><td>{{ name }}</td><td>{{ side(order) }}</td>
+      <td class="num">{{ order.shares | num }}</td><td class="num">{{ order.fill_price | num(2) }}</td>
+      <td>{{ order.reason }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

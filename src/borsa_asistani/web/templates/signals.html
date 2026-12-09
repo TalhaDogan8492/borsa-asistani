@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Sinyaller{% endblock %}
+{% block content %}
+<h1>Sinyal geçmişi</h1>
+<p class="muted small">Stratejinin ürettiği emirler: kapanışta planlanır, ertesi işlem günü açılışta gerçekleşir.
+  Stop satışları da burada görünür.</p>
+<form class="toolbar" method="get" action="/sinyaller"
+      hx-get="/sinyaller/tablo" hx-target="#emirler" hx-trigger="change, input delay:300ms from:#hisse-ara"
+      hx-push-url="false">
+  <label>Portföy
+    <select name="portfoy">
+      <option value="">Tümü</option>
+      {% for name in portfolios %}<option value="{{ name }}" {% if filters.portfoy == name %}selected{% endif %}>{{ name }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Durum
+    <select name="durum">
+      <option value="">Tümü</option>
+      {% for st in statuses %}<option value="{{ st }}" {% if filters.durum == st %}selected{% endif %}>{{ st }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Hisse
+    <input id="hisse-ara" name="hisse" type="search" value="{{ filters.hisse }}" placeholder="THYAO" maxlength="10" autocomplete="off">
+  </label>
+  <noscript><button type="submit">Süz</button></noscript>
+</form>
+<section class="card" id="emirler">
+{% include "_orders.html" %}
+</section>
+{% endblock %}

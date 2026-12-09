@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{{ title | default("Borsa Asistanı") }}{% endblock %} · Borsa Asistanı</title>
+<link rel="stylesheet" href="/static/app.css?v={{ version }}">
+<script src="https://unpkg.com/htmx.org@2.0.11/dist/htmx.min.js"
+        integrity="sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg"
+        crossorigin="anonymous" defer></script>
+{% block head %}{% endblock %}
+<script src="/static/app.js?v={{ version }}" defer></script>
+</head>
+<body>
+{% block header %}
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="/">Borsa Asistanı</a>
+    <nav>
+      <a href="/" {% if active == "ozet" %}aria-current="page"{% endif %}>Özet</a>
+      <a href="/sinyaller" {% if active == "sinyaller" %}aria-current="page"{% endif %}>Sinyaller</a>
+      <a href="/hisseler" {% if active == "hisseler" %}aria-current="page"{% endif %}>Hisseler</a>
+      <a href="/backtest" {% if active == "backtest" %}aria-current="page"{% endif %}>Backtest</a>
+    </nav>
+    {% if auth %}
+    <form method="post" action="/cikis" class="logout">
+      <button type="submit" class="link">Çıkış</button>
+    </form>
+    {% endif %}
+  </div>
+</header>
+{% endblock %}
+<main class="wrap">
+{% block content %}{% endblock %}
+</main>
+<footer class="wrap foot">
+  Sanal cüzdan; yatırım tavsiyesi değildir. Fiyatlar ~15 dk gecikmeli, günlük kapanışlarla hesaplanır.
+</footer>
+</body>
+</html>

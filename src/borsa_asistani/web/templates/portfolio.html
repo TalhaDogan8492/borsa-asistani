@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+{% from "_macros.html" import chart_box, chart_script, tile, side %}
+{% block title %}{{ portfolio.name }}{% endblock %}
+{% block head %}{{ chart_script() }}{% endblock %}
+{% block content %}
+{% set p, s = portfolio, stats %}
+<p class="crumb"><a href="/">Özet</a> /</p>
+<h1>{{ p.name }} <span class="badge">{{ p.strategy }}</span></h1>
+<p class="muted small">
+  {{ p.initial_cash | num }} TL ile başladı · {{ s.first | day }} – {{ s.last | day }} ({{ s.sessions }} işlem günü)
+  · en fazla {{ p.risk.max_positions }} pozisyon
+  · stop {{ (p.risk.stop_atr ~ " ATR") if p.risk.stop_atr else "yok" }}
+  · sektör sınırı {{ p.risk.max_per_sector or "yok" }}
+</p>
+
+<div class="tiles">
+  {{ tile("Değer", s.equity | num ~ " TL", "nakit " ~ (s.cash | num) ~ " TL") }}
+  {{ tile("Toplam getiri", s.total_return | spct,
+          ("XU100 " ~ (s.benchmark_return | spct)) if s.benchmark_return is not none else "", s.total_return | tone) }}
+  {{ tile("Günlük", s.day_change | spct, "", s.day_change | tone) }}
+  {{ tile("En büyük düşüş", s.max_drawdown | pct, "", "neg" if s.max_drawdown < 0 else "") }}
+  {{ tile("Kapanan işlem", s.trades,
+          ("kazanan " ~ (s.win_rate | pct(0))) if s.win_rate is not none else "") }}
+  {{ tile("Gerçekleşen kâr/zarar", s.realized_pnl | num ~ " TL", "", s.realized_pnl | tone) }}
+</div>
+
+<section class="card">
+  <h2 class="card-title">Portföy değeri ve XU100</h2>
+  <p class="muted small">Endeks, portföyün ilk günündeki değere eşitlenmiştir.</p>
+  {{ chart_box("portfoy-grafik", chart) }}
+</section>
+
+<section class="card">
+  <h2 class="card-title">Pozisyonlar</h2>
+  {% if positions %}
+  <div class="scroll-x">
+  <table>
+    <thead><tr><th>Hisse</th><th>Sektör</th><th class="num">Lot</th><th>Alış günü</th>
+      <th class="num">Alış</th><th class="num">Son</th><th class="num">Değişim</th>
+      <th class="num">Değer</th><th class="num">Ağırlık</th><th class="num">Stop</th></tr></thead>
+    <tbody>
+    {% for r in positions %}
+    <tr>
+      <td><a href="/hisse/{{ r.symbol }}">{{ r.symbol }}</a></td>
+      <td class="muted">{{ r.sector or "—" }}</td>
+      <td class="num">{{ r.shares | num }}</td>
+      <td>{{ r.entry_date | day }}</td>
+      <td class="num">{{ r.entry_price | num(2) }}</td>
+      <td class="num">{{ r.price | num(2) }}</td>
+      <td class="num {{ r.change | tone }}">{{ r.change | spct }}</td>
+      <td class="num">{{ r.value | num }}</td>
+      <td class="num">{{ r.weight | pct }}</td>
+      <td class="num">{{ (r.stop | num(2)) if r.stop else "—" }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">Açık pozisyon yok.</p>{% endif %}
+</section>
+
+<div class="grid-2">
+  <section class="card">
+    <h2 class="card-title">Sonraki açılışta</h2>
+    {% if pending %}
+    <table>
+      <thead><tr><th>Emir</th><th>Hisse</th><th>Plan</th><th class="num">Tutar</th></tr></thead>
+      <tbody>
+      {% for order in pending %}
+      <tr><td>{{ side(order) }}</td><td><a href="/hisse/{{ order.symbol }}">{{ order.symbol }}</a></td>
+        <td>{{ order.plan_date | day }}</td>
+        <td class="num">{{ (order.budget | num ~ " TL") if order.budget else "tümü" }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}<p class="muted">Bekleyen emir yok.</p>{% endif %}
+  </section>
+  <section class="card">
+    <h2 class="card-title">Olaylar</h2>
+    {% if events %}
+    <ul class="events">
+      {% for event in events %}
+      <li><span class="badge {{ event.kind }}">{{ event.kind }}</span>
+        <span class="muted small">{{ event.day | day }}</span><br>{{ event.message }}</li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="muted">Henüz olay yok.</p>{% endif %}
+  </section>
+</div>
+
+<section class="card">
+  <h2 class="card-title">Kapanan işlemler</h2>
+  {% if trades %}
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Hisse</th><th>Alış</th><th>Satış</th><th class="num">Lot</th>
+      <th class="num">Alış fiyatı</th><th class="num">Satış fiyatı</th>
+      <th class="num">Kâr/zarar</th><th class="num">Getiri</th><th>Neden</th></tr></thead>
+    <tbody>
+    {% for t in trades %}
+    <tr>
+      <td><a href="/hisse/{{ t.symbol }}">{{ t.symbol }}</a></td>
+      <td>{{ t.entry_date | day }}</td><td>{{ t.exit_date | day }}</td>
+      <td class="num">{{ t.shares | num }}</td>
+      <td class="num">{{ t.entry_price | num(2) }}</td><td class="num">{{ t.exit_price | num(2) }}</td>
+      <td class="num {{ t.pnl | tone }}">{{ t.pnl | num }}</td>
+      <td class="num {{ t.return_pct | tone }}">{{ t.return_pct | spct }}</td>
+      <td>{{ t.reason }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">Henüz kapanan işlem yok.</p>{% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Giriş{% endblock %}
+{% block header %}{% endblock %}
+{% block content %}
+<form method="post" action="/giris" class="card login">
+  <h1>Borsa Asistanı</h1>
+  <p class="muted">Devam etmek için parolanızı girin.</p>
+  {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+  <label for="password">Parola</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+  <input type="hidden" name="next" value="{{ next }}">
+  <button type="submit" class="primary">Giriş yap</button>
+</form>
+{% endblock %}

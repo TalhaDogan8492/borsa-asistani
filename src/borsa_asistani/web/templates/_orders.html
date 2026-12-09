@@ -1,0 +1,28 @@
+{% from "_macros.html" import side %}
+{% if orders %}
+<div class="scroll tall">
+<table>
+  <thead><tr><th>Plan</th><th>Portföy</th><th>Emir</th><th>Hisse</th><th>Neden</th><th>Durum</th>
+    <th>Gerçekleşme</th><th class="num">Lot</th><th class="num">Fiyat</th><th>Not</th></tr></thead>
+  <tbody>
+  {% for name, o in orders %}
+  <tr>
+    <td>{{ o.plan_date | day }}</td>
+    <td>{{ name }}</td>
+    <td>{{ side(o) }}</td>
+    <td><a href="/hisse/{{ o.symbol }}">{{ o.symbol }}</a></td>
+    <td>{{ o.reason }}</td>
+    <td><span class="status {{ 'ok' if o.status == 'gerçekleşti' else ('wait' if o.status == 'bekliyor' else 'off') }}">{{ o.status }}</span></td>
+    <td>{{ o.fill_date | day if o.fill_date else "—" }}</td>
+    <td class="num">{{ (o.shares | num) if o.shares else "—" }}</td>
+    <td class="num">{{ (o.fill_price | num(2)) if o.fill_price else "—" }}</td>
+    <td class="muted small">{{ o.note or "" }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% if orders | length >= limit %}<p class="muted small">En yeni {{ limit }} emir gösteriliyor; daraltmak için süzün.</p>{% endif %}
+{% else %}
+<p class="muted">Bu ölçütlere uyan emir yok.</p>
+{% endif %}
