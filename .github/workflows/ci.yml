@@ -85,6 +85,11 @@ jobs:
           docker exec web borsa backup list | grep -q "borsa-"
           docker logs web
 
+      - name: Betik ve iş akışları denetimi
+        run: |
+          shellcheck deploy/guncelle.sh
+          docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.12 -color
+
       - name: Compose dosyası geçerli mi?
         run: |
           touch .env

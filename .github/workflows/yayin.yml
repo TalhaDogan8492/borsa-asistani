@@ -1,0 +1,121 @@
+# main'e giren her değişiklik: CI geçince imaj derlenip GitHub Container Registry'ye
+# (ghcr.io) gönderilir, sunucu ayarlıysa SSH ile sunucuya dağıtılır.
+#
+# Sunucu ayarları (Settings → Environments → "sunucu"; ayrıntı: docs/SUNUCU.md):
+#   Değişkenler (vars): DEPLOY_HOST (zorunlu), DEPLOY_USER, DEPLOY_PORT, DEPLOY_PATH
+#   Gizli bilgiler (secrets): DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS
+# DEPLOY_HOST yoksa yalnızca imaj yayımlanır.
+name: Yayın
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yayin
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: İmajı yayımla
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      revision: ${{ steps.meta.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+
+      - name: İmaj adı
+        id: meta
+        run: |
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Derle ve gönder
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          platforms: ${{ vars.IMAGE_PLATFORMS || 'linux/amd64' }}
+          build-args: BORSA_REVISION=${{ steps.meta.outputs.revision }}
+          tags: |
+            ${{ steps.meta.outputs.image }}:latest
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.revision }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.revision }}
+            org.opencontainers.image.description=BIST sanal cüzdan asistanı
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Sunucuya dağıt
+    needs: image
+    if: vars.DEPLOY_HOST != ''
+    runs-on: ubuntu-latest
+    environment: sunucu
+    env:
+      HOST: ${{ vars.DEPLOY_HOST }}
+      USER: ${{ vars.DEPLOY_USER || 'borsa' }}
+      PORT: ${{ vars.DEPLOY_PORT || '22' }}
+      DIR: ${{ vars.DEPLOY_PATH || 'borsa-asistani' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.image.outputs.revision }}
+          persist-credentials: false
+
+      - name: SSH anahtarı
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          # sunucunun kimliği önceden kaydedilir: araya giren sahte sunucuya bağlanılmaz
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host sunucu
+            HostName $HOST
+            User $USER
+            Port $PORT
+            IdentityFile ~/.ssh/id_ed25519
+            StrictHostKeyChecking yes
+            BatchMode yes
+          EOF
+
+      - name: Compose ve Caddy dosyalarını kopyala
+        run: |
+          ssh sunucu "mkdir -p '$DIR/deploy'"
+          scp docker-compose.yml "sunucu:$DIR/docker-compose.yml"
+          scp deploy/Caddyfile "sunucu:$DIR/deploy/Caddyfile"
+
+      - name: Yeni sürümü başlat ve sağlığını bekle
+        env:
+          IMAGE: ${{ needs.image.outputs.image }}:${{ needs.image.outputs.revision }}
+        run: ssh sunucu "DIR='$DIR' IMAGE='$IMAGE' bash -s" < deploy/guncelle.sh

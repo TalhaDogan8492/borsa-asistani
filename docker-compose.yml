@@ -12,6 +12,9 @@ name: borsa
 x-app: &app
   image: ${BORSA_IMAGE:-ghcr.io/talhadogan8492/borsa-asistani:latest}
   env_file: .env
+  environment: &app-env
+    # .env'de başka bir klasör yazsa bile veri kalıcı birimde kalsın
+    BORSA_DATA_DIR: /data
   volumes:
     - veri:/data
   restart: unless-stopped
@@ -40,6 +43,7 @@ services:
     <<: *app
     command: ["borsa", "web", "--host", "0.0.0.0", "--port", "8000"]
     environment:
+      <<: *app-env
       BORSA_WEB_SECURE_COOKIE: "true"
       # web'in portu dışarı açılmaz, ona yalnızca Caddy ulaşır: Caddy'nin ilettiği
       # gerçek istemci adresine (giriş deneme sınırı için) güvenilir
