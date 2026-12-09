@@ -1,5 +1,6 @@
 """Komut satırı arayüzü: `uv run borsa --help`."""
 
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
@@ -19,13 +20,19 @@ from borsa_asistani.data.models import Market
 from borsa_asistani.data.quality import Severity, check_bars
 from borsa_asistani.data.updater import UpdateResult, UpdateStatus, update_many, update_symbol
 from borsa_asistani.storage.bars import BarStore
+from borsa_asistani.storage.instruments import load_instruments, load_sectors, save_instruments
 from borsa_asistani.strategies import STRATEGIES, get_strategy
+from borsa_asistani.trading.risk import RiskConfig
 
 app = typer.Typer(
     help="BIST üzerinde sanal cüzdanla çalışan kişisel borsa asistanı.",
     no_args_is_help=True,
     add_completion=False,
 )
+#: Backtest ve sanal portföy için ortak varsayılan risk ayarları
+DEFAULT_STOP_ATR = 3.0
+DEFAULT_SECTOR_LIMIT = 3
+
 data_app = typer.Typer(help="Fiyat verisini indir, güncelle ve denetle.", no_args_is_help=True)
 app.add_typer(data_app, name="data")
 
@@ -231,6 +238,13 @@ def backtest(
     ] = None,
     cash: Annotated[float | None, typer.Option(help="Başlangıç nakdi (TL)")] = None,
     max_positions: Annotated[int, typer.Option(min=1, help="Aynı anda en fazla pozisyon")] = 10,
+    stop_atr: Annotated[
+        float, typer.Option(help="Stop-loss: alış fiyatının bu kadar ATR altı")
+    ] = DEFAULT_STOP_ATR,
+    no_stop: Annotated[bool, typer.Option("--no-stop", help="Stop-loss kullanma")] = False,
+    sector_limit: Annotated[
+        int | None, typer.Option(help="Aynı sektörden en fazla hisse (sektör verisi gerekir)")
+    ] = DEFAULT_SECTOR_LIMIT,
     commission: Annotated[float | None, typer.Option(help="Komisyon oranı, ör. 0.0015")] = None,
     slippage: Annotated[float | None, typer.Option(help="Kayma oranı, ör. 0.001")] = None,
     report: Annotated[Path | None, typer.Option(help="HTML raporun yolu")] = None,
@@ -242,7 +256,11 @@ def backtest(
         chosen = get_strategy(strategy)
         config = BacktestConfig(
             initial_cash=cash if cash is not None else float(settings.initial_cash),
-            max_positions=max_positions,
+            risk=RiskConfig(
+                max_positions=max_positions,
+                stop_atr=None if no_stop else stop_atr,
+                max_per_sector=sector_limit,
+            ),
             commission_rate=commission if commission is not None else settings.commission_rate,
             slippage=slippage if slippage is not None else settings.slippage,
             start=start.date() if start else None,
@@ -270,7 +288,12 @@ def backtest(
     typer.echo(f"{chosen.title}: {len(universe)} hisse üzerinde deneniyor...")
     try:
         result = run_backtest(
-            chosen, universe, config, benchmark=bench, benchmark_name=settings.benchmark
+            chosen,
+            universe,
+            config,
+            benchmark=bench,
+            benchmark_name=settings.benchmark,
+            sectors=load_sectors(settings.data_dir),
         )
     except ValueError as exc:
         typer.echo(str(exc), err=True)
@@ -298,3 +321,34 @@ def backtest(
         path = report or settings.data_dir / "reports" / f"backtest-{chosen.name}-{stamp}.html"
         write_report(result, path, title=f"Backtest: {chosen.title}")
         typer.echo(f"Rapor: {path}")
+
+
+# --- borsa data sectors ---------------------------------------------------------
+
+
+@data_app.command("sectors")
+def data_sectors() -> None:
+    """Depodaki hisselerin sektör bilgisini indir (sektör sınırı kuralı için)."""
+    store = _store()
+    symbols = store.symbols(Market.BIST)
+    if not symbols:
+        typer.echo("Depo boş. Önce: borsa data update")
+        raise typer.Exit(1)
+    source = _source()
+    instruments = load_instruments(get_settings().data_dir)
+    typer.echo(f"{len(symbols)} hissenin sektörü alınıyor (hisse başına birkaç saniye)...")
+    failed = []
+    for n, symbol in enumerate(symbols, 1):
+        try:
+            sector = source.fetch_sector(symbol)
+        except DataSourceError as exc:
+            failed.append(symbol)
+            typer.echo(f"  [{n}/{len(symbols)}] {symbol:<8} HATA: {exc}", err=True)
+            continue
+        instruments.setdefault(symbol, {})["sector"] = sector or ""
+        typer.echo(f"  [{n}/{len(symbols)}] {symbol:<8} {sector or '(bilinmiyor)'}")
+    path = save_instruments(get_settings().data_dir, instruments)
+    counts = Counter(info.get("sector") or "(bilinmiyor)" for info in instruments.values())
+    for sector, count in counts.most_common():
+        typer.echo(f"  {count:>3}  {sector}")
+    typer.echo(f"Kaydedildi: {path}" + (f" · hatalı: {' '.join(failed)}" if failed else ""))
