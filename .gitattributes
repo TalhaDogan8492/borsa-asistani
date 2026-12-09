@@ -1,0 +1,2 @@
+# Depoda tüm metin dosyaları LF satır sonuyla tutulur (Windows/Linux farkı sorun çıkarmasın)
+* text=auto eol=lf
