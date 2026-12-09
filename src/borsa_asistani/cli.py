@@ -1,5 +1,6 @@
 """Komut satırı arayüzü: `uv run borsa --help`."""
 
+import asyncio
 import logging
 from collections import Counter
 from datetime import datetime, time
@@ -8,7 +9,7 @@ from typing import Annotated
 
 import typer
 
-from borsa_asistani import __version__
+from borsa_asistani import version_text
 from borsa_asistani.backtest.engine import BacktestConfig, run_backtest
 from borsa_asistani.backtest.metrics import summarize
 from borsa_asistani.backtest.report import num, pct, write_report
@@ -52,7 +53,7 @@ app.add_typer(data_app, name="data")
 
 def _version_callback(value: bool) -> None:
     if value:
-        typer.echo(f"borsa-asistani {__version__}")
+        typer.echo(f"borsa-asistani {version_text()}")
         raise typer.Exit()
 
 
@@ -533,6 +534,12 @@ def run_cycle(update: bool = True, only: str | None = None) -> list[SessionRepor
         update_symbol(_source(Market.INDEX), store, settings.benchmark)
         if failed:
             typer.echo(f"Güncellenemeyen: {' '.join(failed)}", err=True)
+            log = logging.getLogger("borsa_asistani.cli")
+            if len(failed) == len(results):
+                # sunucuda en olası arıza: kaynak erişilemiyor (Telegram'a uyarı gider)
+                log.error("Veri güncellenemedi: %d hissenin hiçbiri indirilemedi", len(results))
+            else:
+                log.warning("%d hisse güncellenemedi: %s", len(failed), " ".join(failed))
 
     until = clock.last_completed_session()
     reports: list[SessionReport] = []
@@ -598,6 +605,41 @@ def notify_reports(reports: list[SessionReport]) -> None:
         typer.echo(f"Telegram'a {sent} mesaj gönderildi.")
 
 
+def _alert(text: str) -> None:
+    """Telegram ayarlıysa hata uyarısı gönder (gönderilemezse yalnızca logla)."""
+    from telegram.error import TelegramError
+
+    from borsa_asistani.notify.messages import error_alert
+    from borsa_asistani.notify.telegram import run_with_sender
+
+    creds = _telegram(required=False)
+    if creds is None:
+        return
+    token, chat_id = creds
+    try:
+        run_with_sender(token, chat_id, lambda sender: sender.send(error_alert(text)))
+    except TelegramError as exc:
+        logging.getLogger("borsa_asistani").warning("Uyarı gönderilemedi: %s", exc)
+
+
+def daily_backup() -> None:
+    """Yedek al; ayar açıksa ve Telegram ayarlıysa yedeği Telegram'a da gönder."""
+    from borsa_asistani.notify.telegram import backup_and_send, run_with_sender
+
+    settings = get_settings()
+    creds = _telegram(required=False) if settings.backup_telegram else None
+    if creds is None:
+        path = asyncio.run(backup_and_send(settings, None))
+    else:
+        token, chat_id = creds
+        path = run_with_sender(token, chat_id, lambda sender: backup_and_send(settings, sender))
+    if path is None:
+        typer.echo("Yedek alınamadı (ayrıntı loglarda).", err=True)
+        _alert("Günlük yedek alınamadı; ayrıntı loglarda.")
+    else:
+        typer.echo(f"Yedek alındı: {path}")
+
+
 def _parse_time(text: str) -> time:
     try:
         hour, minute = (int(part) for part in text.split(":"))
@@ -633,7 +675,10 @@ def scheduler(
     from apscheduler.schedulers.blocking import BlockingScheduler
     from apscheduler.triggers.cron import CronTrigger
 
+    from borsa_asistani.ops.health import BEAT_INTERVAL, beat
+
     moment = _parse_time(at)
+    data_dir = get_settings().data_dir
 
     def job() -> None:
         if not clock.is_trading_day(clock.today()):
@@ -641,8 +686,10 @@ def scheduler(
             return
         try:
             notify_reports(run_cycle())
-        except Exception:  # zamanlayıcı tek bir hatada durmasın
+            daily_backup()
+        except Exception as exc:  # zamanlayıcı tek bir hatada durmasın
             logging.getLogger("borsa_asistani").exception("Günlük döngü başarısız")
+            _alert(f"Günlük döngü başarısız: {type(exc).__name__}: {exc}")
 
     sched = BlockingScheduler(timezone=clock.BIST_TZ)
     sched.add_job(
@@ -651,6 +698,8 @@ def scheduler(
             day_of_week="mon-fri", hour=moment.hour, minute=moment.minute, timezone=clock.BIST_TZ
         ),
     )
+    beat(data_dir)
+    sched.add_job(beat, "interval", seconds=BEAT_INTERVAL.total_seconds(), args=[data_dir])
     typer.echo(f"Zamanlayıcı başladı: hafta içi her gün {at} (İstanbul). Durdurmak için Ctrl+C.")
     try:
         sched.start()
@@ -745,7 +794,16 @@ def web(
         raise typer.Exit(2) from exc
     shown = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
     typer.echo(f"Web paneli: http://{shown}:{port}  (durdurmak için Ctrl+C)")
-    uvicorn.run(application, host=host, port=port, log_level="warning")
+    # Caddy gibi bir vekilin arkasında gerçek istemci adresi X-Forwarded-For'dan okunur
+    # (giriş deneme sınırı adres başınadır); yalnızca güvenilen vekillerden kabul edilir.
+    uvicorn.run(
+        application,
+        host=host,
+        port=port,
+        log_level="warning",
+        proxy_headers=True,
+        forwarded_allow_ips=settings.web_trusted_proxies,
+    )
 
 
 @web_app.command("password")
@@ -764,3 +822,75 @@ def web_password() -> None:
     typer.echo("\n.env dosyasına şu satırları ekleyin (varsa eskilerini değiştirin):\n")
     typer.echo(f"BORSA_WEB_PASSWORD_HASH={encoded}")
     typer.echo(f"BORSA_WEB_SECRET_KEY={secrets.token_urlsafe(32)}")
+
+
+# --- borsa backup ---------------------------------------------------------------------
+
+backup_app = typer.Typer(
+    help="Portföy veritabanını ve sektör listesini yedekle (alt komut verilmezse yedek alır).",
+    invoke_without_command=True,
+)
+app.add_typer(backup_app, name="backup")
+
+
+@backup_app.callback()
+def backup(
+    ctx: typer.Context,
+    keep: Annotated[
+        int | None, typer.Option(min=1, help="Saklanacak yedek sayısı (varsayılan ayardan, 14)")
+    ] = None,
+) -> None:
+    """Yedek al: <veri>/yedekler/borsa-TARİH.zip (en eskiler silinir)."""
+    if ctx.invoked_subcommand is not None:
+        return
+    from borsa_asistani.ops.backup import BackupError, create_backup
+
+    settings = get_settings()
+    try:
+        path = create_backup(settings.data_dir, keep or settings.backup_keep)
+    except BackupError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(f"Yedek alındı: {path} ({path.stat().st_size / 1024:.0f} KB)")
+
+
+@backup_app.command("list")
+def backup_list() -> None:
+    """Yedekleri listele (en yenisi başta)."""
+    from borsa_asistani.ops.backup import backup_dir, list_backups
+
+    data_dir = get_settings().data_dir
+    backups = list_backups(data_dir)
+    if not backups:
+        typer.echo(f"Yedek yok ({backup_dir(data_dir)}).")
+        return
+    for path in backups:
+        typer.echo(f"  {path.name}  {path.stat().st_size / 1024:>8.0f} KB")
+
+
+@backup_app.command("restore")
+def backup_restore(
+    archive: Annotated[Path, typer.Argument(help="Yedek dosyası (ör. yedekler/borsa-...zip)")],
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Onay sorma")] = False,
+) -> None:
+    """Yedeği geri yükle. Bot ve web paneli kapalıyken çalıştırın."""
+    from borsa_asistani.ops.backup import BackupError, backup_dir, restore_backup
+
+    data_dir = get_settings().data_dir
+    if not archive.exists() and (backup_dir(data_dir) / archive.name).exists():
+        archive = backup_dir(data_dir) / archive.name
+    if not archive.exists():
+        typer.echo(f"Dosya bulunamadı: {archive}", err=True)
+        raise typer.Exit(2)
+    if not yes:
+        typer.confirm(
+            f"{data_dir} içindeki portföyler {archive.name} ile değiştirilecek "
+            "(önce mevcut durumun yedeği alınır). Devam edilsin mi?",
+            abort=True,
+        )
+    try:
+        restored = restore_backup(archive, data_dir)
+    except BackupError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(f"Geri yüklendi: {', '.join(restored)}")
