@@ -79,9 +79,9 @@ jobs:
     runs-on: ubuntu-latest
     environment: sunucu
     env:
-      HOST: ${{ vars.DEPLOY_HOST }}
-      USER: ${{ vars.DEPLOY_USER || 'borsa' }}
-      PORT: ${{ vars.DEPLOY_PORT || '22' }}
+      SSH_HOST: ${{ vars.DEPLOY_HOST }}
+      SSH_USER: ${{ vars.DEPLOY_USER || 'borsa' }}
+      SSH_PORT: ${{ vars.DEPLOY_PORT || '22' }}
       DIR: ${{ vars.DEPLOY_PATH || 'borsa-asistani' }}
     steps:
       - uses: actions/checkout@v7
@@ -101,21 +101,24 @@ jobs:
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           cat > ~/.ssh/config <<EOF
           Host sunucu
-            HostName $HOST
-            User $USER
-            Port $PORT
+            HostName $SSH_HOST
+            User $SSH_USER
+            Port $SSH_PORT
             IdentityFile ~/.ssh/id_ed25519
             StrictHostKeyChecking yes
             BatchMode yes
           EOF
 
-      - name: Compose ve Caddy dosyalarını kopyala
+      - name: Compose, Caddy ve güncelleme dosyalarını kopyala
         run: |
-          ssh sunucu "mkdir -p '$DIR/deploy'"
+          # shellcheck disable=SC2029 # değerler bilerek burada açılır, %q ile tırnaklanır
+          ssh sunucu "mkdir -p $(printf %q "$DIR")/deploy"
           scp docker-compose.yml "sunucu:$DIR/docker-compose.yml"
-          scp deploy/Caddyfile "sunucu:$DIR/deploy/Caddyfile"
+          scp deploy/Caddyfile deploy/guncelle.sh "sunucu:$DIR/deploy/"
 
       - name: Yeni sürümü başlat ve sağlığını bekle
         env:
           IMAGE: ${{ needs.image.outputs.image }}:${{ needs.image.outputs.revision }}
-        run: ssh sunucu "DIR='$DIR' IMAGE='$IMAGE' bash -s" < deploy/guncelle.sh
+        run: |
+          # shellcheck disable=SC2029 # değerler bilerek burada açılır, %q ile tırnaklanır
+          ssh sunucu "DIR=$(printf %q "$DIR") IMAGE=$(printf %q "$IMAGE") bash -s" < deploy/guncelle.sh
