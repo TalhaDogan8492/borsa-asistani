@@ -50,3 +50,18 @@ class FakeSource:
         if start is not None:
             bars = bars[bars["date"] >= pd.Timestamp(start)]
         return bars.reset_index(drop=True)
+
+
+class FakeBot:
+    """Telegram API'si yerine gönderilen mesajları biriktirir."""
+
+    def __init__(self, fail: bool = False):
+        self.sent: list[dict] = []
+        self.fail = fail
+
+    async def send_message(self, chat_id, text, **kwargs):
+        if self.fail:
+            from telegram.error import NetworkError
+
+            raise NetworkError("bağlantı yok")
+        self.sent.append({"chat_id": chat_id, "text": text, **kwargs})

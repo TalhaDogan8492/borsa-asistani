@@ -2,7 +2,7 @@
 
 import logging
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, time
 from pathlib import Path
 from typing import Annotated
 
@@ -556,15 +556,71 @@ def run_cycle(update: bool = True, only: str | None = None) -> list[SessionRepor
     return reports
 
 
+def _telegram(required: bool) -> tuple[str, int] | None:
+    """Telegram bilgileri. Ayarlanmamışsa `required` ise hata verir, değilse None döner."""
+    from borsa_asistani.notify.telegram import TelegramConfigError, credentials
+
+    try:
+        creds = credentials(get_settings())
+    except TelegramConfigError as exc:
+        typer.echo(f"Telegram: {exc}", err=True)
+        if required:
+            raise typer.Exit(2) from exc
+        return None
+    if creds is None and required:
+        typer.echo(
+            "Telegram ayarlı değil: .env dosyasına BORSA_TELEGRAM_BOT_TOKEN ve "
+            "BORSA_TELEGRAM_CHAT_ID yazın (bkz. README).",
+            err=True,
+        )
+        raise typer.Exit(2)
+    return creds
+
+
+def notify_reports(reports: list[SessionReport]) -> None:
+    """Telegram ayarlıysa günlük raporu ve bekleyen uyarıları gönder (hata döngüyü bozmaz)."""
+    from telegram.error import TelegramError
+
+    from borsa_asistani.notify.telegram import deliver, run_with_sender
+
+    creds = _telegram(required=False)
+    if creds is None:
+        return
+    token, chat_id = creds
+    try:
+        with _db() as db:
+            sent = run_with_sender(token, chat_id, lambda sender: deliver(sender, db, reports))
+    except TelegramError as exc:
+        logging.getLogger("borsa_asistani").warning("Telegram'a gönderilemedi: %s", exc)
+        typer.echo(f"Telegram'a gönderilemedi: {exc}", err=True)
+        return
+    if sent:
+        typer.echo(f"Telegram'a {sent} mesaj gönderildi.")
+
+
+def _parse_time(text: str) -> time:
+    try:
+        hour, minute = (int(part) for part in text.split(":"))
+        return time(hour, minute)
+    except ValueError as exc:
+        typer.echo("Saat SS:DD biçiminde olmalı, ör. 18:45", err=True)
+        raise typer.Exit(2) from exc
+
+
 @app.command()
 def run(
     no_update: Annotated[
         bool, typer.Option("--no-update", help="Veriyi güncellemeden yalnızca portföyleri işle")
     ] = False,
     portfolio: Annotated[str | None, typer.Option(help="Yalnızca bu portföy")] = None,
+    no_notify: Annotated[
+        bool, typer.Option("--no-notify", help="Telegram ayarlı olsa da rapor gönderme")
+    ] = False,
 ) -> None:
     """Günlük döngü: veri güncelle, emirleri gerçekleştir, stopları denetle, yeni emir planla."""
-    run_cycle(update=not no_update, only=portfolio)
+    reports = run_cycle(update=not no_update, only=portfolio)
+    if not no_notify:
+        notify_reports(reports)
 
 
 @app.command()
@@ -577,27 +633,74 @@ def scheduler(
     from apscheduler.schedulers.blocking import BlockingScheduler
     from apscheduler.triggers.cron import CronTrigger
 
-    try:
-        hour, minute = (int(part) for part in at.split(":"))
-    except ValueError as exc:
-        typer.echo("Saat SS:DD biçiminde olmalı, ör. 18:45", err=True)
-        raise typer.Exit(2) from exc
+    moment = _parse_time(at)
 
     def job() -> None:
         if not clock.is_trading_day(clock.today()):
             typer.echo(f"{clock.today()}: borsa kapalı, atlandı.")
             return
         try:
-            run_cycle()
+            notify_reports(run_cycle())
         except Exception:  # zamanlayıcı tek bir hatada durmasın
             logging.getLogger("borsa_asistani").exception("Günlük döngü başarısız")
 
     sched = BlockingScheduler(timezone=clock.BIST_TZ)
     sched.add_job(
-        job, CronTrigger(day_of_week="mon-fri", hour=hour, minute=minute, timezone=clock.BIST_TZ)
+        job,
+        CronTrigger(
+            day_of_week="mon-fri", hour=moment.hour, minute=moment.minute, timezone=clock.BIST_TZ
+        ),
     )
     typer.echo(f"Zamanlayıcı başladı: hafta içi her gün {at} (İstanbul). Durdurmak için Ctrl+C.")
     try:
         sched.start()
     except (KeyboardInterrupt, SystemExit):
         typer.echo("Zamanlayıcı durdu.")
+
+
+# --- borsa bot / notify -------------------------------------------------------------
+
+notify_app = typer.Typer(help="Telegram bildirimleri.", no_args_is_help=True)
+app.add_typer(notify_app, name="notify")
+
+
+@notify_app.command("test")
+def notify_test() -> None:
+    """Telegram'a deneme mesajı gönder (ayarları sınamak için)."""
+    from telegram.error import TelegramError
+
+    from borsa_asistani.notify.telegram import run_with_sender
+
+    token, chat_id = _telegram(required=True)
+    text = (
+        "✅ <b>Borsa Asistanı</b> bağlantı testi başarılı.\n"
+        f"{clock.now():%d.%m.%Y %H:%M} (İstanbul) · komutlar için /yardim"
+    )
+    try:
+        run_with_sender(token, chat_id, lambda sender: sender.send(text))
+    except TelegramError as exc:
+        typer.echo(f"Gönderilemedi: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo("Deneme mesajı gönderildi.")
+
+
+@app.command()
+def bot(
+    at: Annotated[
+        str, typer.Option(help="Günlük döngü ve rapor saati (İstanbul, SS:DD)")
+    ] = "18:45",
+    no_schedule: Annotated[
+        bool, typer.Option("--no-schedule", help="Yalnızca komutları dinle, günlük döngüyü kurma")
+    ] = False,
+) -> None:
+    """Telegram botunu başlat: komutları dinler ve her işlem günü raporu gönderir (Ctrl+C)."""
+    from borsa_asistani.notify.telegram import BotServices, build_application
+
+    token, chat_id = _telegram(required=True)
+    moment = None if no_schedule else _parse_time(at)
+    services = BotServices(open_db=_db, store=_store(), settings=get_settings(), cycle=run_cycle)
+    application = build_application(token, chat_id, services, at=moment)
+    schedule = "günlük döngü kapalı" if moment is None else f"günlük döngü hafta içi {at}"
+    typer.echo(f"Bot başladı ({schedule}). Durdurmak için Ctrl+C.")
+    application.run_polling(drop_pending_updates=True)
+    typer.echo("Bot durdu.")

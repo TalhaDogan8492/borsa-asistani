@@ -1,7 +1,14 @@
+from datetime import date
+
+import pytest
+from helpers import make_bars
 from typer.testing import CliRunner
 
 from borsa_asistani import __version__
 from borsa_asistani.cli import app
+from borsa_asistani.core.config import get_settings
+from borsa_asistani.data.models import Market
+from borsa_asistani.storage.bars import BarStore
 
 runner = CliRunner()
 
@@ -163,3 +170,83 @@ def test_sektor_indirme(monkeypatch):
     assert result.exit_code == 0, result.output
     assert "hatalı: XXXXX" in result.output
     assert load_sectors(get_settings().data_dir) == {"THYAO": "Ulaştırma", "GARAN": "Banka"}
+
+
+# --- Telegram ----------------------------------------------------------------------
+
+
+CHAT_ID = 4242
+
+
+@pytest.fixture
+def fake_bot(monkeypatch):
+    from helpers import FakeBot
+
+    from borsa_asistani.notify import telegram as tg
+
+    bot = FakeBot()
+
+    class FakeBotFactory:
+        def __init__(self, token):
+            self.token = token
+
+        async def __aenter__(self):
+            return bot
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(tg, "Bot", FakeBotFactory)
+    return bot
+
+
+def test_cli_notify_test(monkeypatch, fake_bot):
+    result = runner.invoke(app, ["notify", "test"])
+    assert result.exit_code == 2 and "ayarlı değil" in result.output
+
+    monkeypatch.setenv("BORSA_TELEGRAM_BOT_TOKEN", "123:ABC")
+    monkeypatch.setenv("BORSA_TELEGRAM_CHAT_ID", str(CHAT_ID))
+    get_settings.cache_clear()
+    result = runner.invoke(app, ["notify", "test"])
+    assert result.exit_code == 0, result.output
+    assert "bağlantı testi" in fake_bot.sent[0]["text"]
+
+    fake_bot.fail = True
+    assert runner.invoke(app, ["notify", "test"]).exit_code == 1
+
+    monkeypatch.setenv("BORSA_TELEGRAM_CHAT_ID", "abc")
+    get_settings.cache_clear()
+    assert runner.invoke(app, ["bot"]).exit_code == 2
+
+
+def test_cli_run_raporu_gonderir(monkeypatch, fake_bot):
+    store = BarStore(get_settings().data_dir)
+    store.write(Market.BIST, "THYAO", make_bars(date(2025, 1, 1), date(2025, 12, 31), 200, 0.5))
+    assert (
+        runner.invoke(app, ["portfolio", "create", "deneme", "--strategy", "trend"]).exit_code == 0
+    )
+
+    result = runner.invoke(app, ["run", "--no-update"])
+    assert result.exit_code == 0, result.output
+    assert fake_bot.sent == []  # Telegram ayarlı değil
+
+    monkeypatch.setenv("BORSA_TELEGRAM_BOT_TOKEN", "123:ABC")
+    monkeypatch.setenv("BORSA_TELEGRAM_CHAT_ID", str(CHAT_ID))
+    get_settings.cache_clear()
+    result = runner.invoke(app, ["run", "--no-update", "--no-notify"])
+    assert fake_bot.sent == []
+
+    def fresh_run():
+        runner.invoke(app, ["portfolio", "delete", "deneme", "--yes"])
+        runner.invoke(app, ["portfolio", "create", "deneme", "--strategy", "trend"])
+        return runner.invoke(app, ["run", "--no-update"])
+
+    result = fresh_run()
+    assert result.exit_code == 0, result.output
+    assert "Telegram'a 1 mesaj gönderildi" in result.output
+    assert "<b>deneme</b>" in fake_bot.sent[0]["text"]
+
+    fake_bot.fail = True
+    result = fresh_run()
+    assert result.exit_code == 0
+    assert "gönderilemedi" in result.output
