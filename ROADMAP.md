@@ -50,16 +50,18 @@ Her faz birkaç küçük adımdan oluşur; her adım = bir dal + bir PR + testle
 **Bitti sayılır:** Tek komutla BIST 100'ün yıllara yayılan günlük verisi indirilip güncellenebiliyor.
 
 ### Faz 2 — Analiz ve backtest (v0.2)
-- [ ] İndikatörler: hareketli ortalamalar, RSI, MACD, ATR, hacim
-- [ ] Strateji arayüzü + ilk 2 kural tabanlı strateji (trend takibi, ortalamaya dönüş)
-- [ ] Backtest motoru: komisyon, kayma (slippage), T+2 ve BIST fiyat adımları
-- [ ] Metrikler: getiri, maks. düşüş, Sharpe, kazanma oranı, XU100'e karşı performans
-- [ ] CLI: `borsa backtest <strateji>` ve HTML rapor
+- [x] İndikatörler: hareketli ortalamalar, RSI, MACD, ATR, hacim
+- [x] Strateji arayüzü + ilk 2 kural tabanlı strateji (trend takibi, ortalamaya dönüş)
+- [x] Backtest motoru: komisyon, kayma (slippage), tam sayı lot, tavan/taban kilidi
+  (T+2 portföy içi alım-satımı kısıtlamadığı için modellenmedi; fiyat adımı kuralları
+  düzeltilmiş geçmiş fiyatlarda yanıltıcı olduğu için Faz 3'teki sanal aracı kuruma bırakıldı)
+- [x] Metrikler: getiri, maks. düşüş, Sharpe, kazanma oranı, XU100'e karşı performans
+- [x] CLI: `borsa backtest <strateji>` ve HTML rapor
 
 **Bitti sayılır:** Bir stratejinin geçmiş performansı endeksle karşılaştırmalı raporlanabiliyor.
 
 ### Faz 3 — Sanal cüzdan ve risk (v0.3)
-- [ ] Sanal aracı kurum: emir, gerçekleşme, komisyon
+- [ ] Sanal aracı kurum: emir, gerçekleşme, komisyon, BIST fiyat adımları
 - [ ] Cüzdan: nakit, pozisyonlar, günlük değer geçmişi (SQLite)
 - [ ] Risk kuralları: pozisyon büyüklüğü, stop-loss, maks. pozisyon sayısı, sektör sınırı
 - [ ] Günlük döngü: veri güncelle → sinyal üret → risk süz → sanal işlem → kaydet

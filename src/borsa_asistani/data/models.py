@@ -26,6 +26,8 @@ PRICE_COLUMNS = ["open", "high", "low", "close"]
 
 class Market(StrEnum):
     BIST = "BIST"
+    #: Borsa endeksleri (XU100 gibi); kıyaslama için hisselerden ayrı tutulur
+    INDEX = "ENDEKS"
 
 
 @dataclass(frozen=True, slots=True)

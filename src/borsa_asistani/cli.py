@@ -1,10 +1,15 @@
 """Komut satırı arayüzü: `uv run borsa --help`."""
 
+from datetime import datetime
+from pathlib import Path
 from typing import Annotated
 
 import typer
 
 from borsa_asistani import __version__
+from borsa_asistani.backtest.engine import BacktestConfig, run_backtest
+from borsa_asistani.backtest.metrics import summarize
+from borsa_asistani.backtest.report import num, pct, write_report
 from borsa_asistani.core import clock
 from borsa_asistani.core.config import get_settings
 from borsa_asistani.core.logger import configure_logging
@@ -12,8 +17,9 @@ from borsa_asistani.data.base import DataSourceError
 from borsa_asistani.data.bist import BistSource
 from borsa_asistani.data.models import Market
 from borsa_asistani.data.quality import Severity, check_bars
-from borsa_asistani.data.updater import UpdateResult, UpdateStatus, update_many
+from borsa_asistani.data.updater import UpdateResult, UpdateStatus, update_many, update_symbol
 from borsa_asistani.storage.bars import BarStore
+from borsa_asistani.strategies import STRATEGIES, get_strategy
 
 app = typer.Typer(
     help="BIST üzerinde sanal cüzdanla çalışan kişisel borsa asistanı.",
@@ -74,9 +80,11 @@ def _store() -> BarStore:
     return BarStore(get_settings().data_dir)
 
 
-def _source() -> BistSource:
+def _source(market: Market = Market.BIST) -> BistSource:
     settings = get_settings()
-    return BistSource(universe=settings.bist_universe, min_interval=settings.request_interval)
+    return BistSource(
+        universe=settings.bist_universe, min_interval=settings.request_interval, market=market
+    )
 
 
 def _print_result(result: UpdateResult) -> None:
@@ -117,6 +125,12 @@ def data_update(
     failed = [r.symbol for r in results if r.status is UpdateStatus.FAILED]
     added = sum(r.added for r in results if r.status is not UpdateStatus.FAILED)
     typer.echo(f"Bitti: {len(results) - len(failed)} başarılı, {len(failed)} hatalı, +{added} gün.")
+
+    benchmark = get_settings().benchmark
+    if benchmark:
+        typer.echo("Kıyaslama endeksi:")
+        _print_result(update_symbol(_source(Market.INDEX), _store(), benchmark, full=full))
+
     if failed:
         typer.echo(f"Hatalı: {' '.join(failed)}", err=True)
         if len(failed) == len(results):
@@ -139,6 +153,8 @@ def data_status() -> None:
     for s in series:
         mark = "  (güncel değil)" if s.last < expected else ""
         typer.echo(f"{s.symbol:<8} {s.first} {s.last} {s.rows:>6}{mark}")
+    for index in store.summary(Market.INDEX):
+        typer.echo(f"Endeks {index.symbol}: {index.first} – {index.last} ({index.rows} gün)")
     typer.echo(
         f"Toplam {len(series)} hisse, {sum(s.rows for s in series)} gün. "
         f"Beklenen son gün: {expected}. Güncel olmayan: {len(stale)}."
@@ -189,3 +205,96 @@ def data_check(
     typer.echo(f"{len(targets)} hisse denetlendi: {errors} hata, {warnings} uyarı.")
     if errors:
         raise typer.Exit(1)
+
+
+# --- borsa strategies / backtest ----------------------------------------------
+
+
+@app.command()
+def strategies() -> None:
+    """Kullanılabilir stratejileri listele."""
+    for name, cls in sorted(STRATEGIES.items()):
+        typer.echo(f"{name:<8} {cls.title}: {cls.description}")
+
+
+@app.command()
+def backtest(
+    strategy: Annotated[str, typer.Argument(help="Strateji adı (bkz. borsa strategies)")],
+    symbols: Annotated[
+        list[str] | None, typer.Argument(help="Hisse kodları. Boşsa depodaki tüm hisseler.")
+    ] = None,
+    start: Annotated[
+        datetime | None, typer.Option(formats=["%Y-%m-%d"], help="Başlangıç (YYYY-AA-GG)")
+    ] = None,
+    end: Annotated[
+        datetime | None, typer.Option(formats=["%Y-%m-%d"], help="Bitiş (YYYY-AA-GG)")
+    ] = None,
+    cash: Annotated[float | None, typer.Option(help="Başlangıç nakdi (TL)")] = None,
+    max_positions: Annotated[int, typer.Option(min=1, help="Aynı anda en fazla pozisyon")] = 10,
+    commission: Annotated[float | None, typer.Option(help="Komisyon oranı, ör. 0.0015")] = None,
+    slippage: Annotated[float | None, typer.Option(help="Kayma oranı, ör. 0.001")] = None,
+    report: Annotated[Path | None, typer.Option(help="HTML raporun yolu")] = None,
+    no_report: Annotated[bool, typer.Option("--no-report", help="HTML rapor üretme")] = False,
+) -> None:
+    """Bir stratejiyi kayıtlı geçmiş veri üzerinde dene ve rapor üret."""
+    settings = get_settings()
+    try:
+        chosen = get_strategy(strategy)
+        config = BacktestConfig(
+            initial_cash=cash if cash is not None else float(settings.initial_cash),
+            max_positions=max_positions,
+            commission_rate=commission if commission is not None else settings.commission_rate,
+            slippage=slippage if slippage is not None else settings.slippage,
+            start=start.date() if start else None,
+            end=end.date() if end else None,
+        )
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from exc
+
+    store = _store()
+    targets = sorted({s.upper() for s in symbols}) if symbols else store.symbols(Market.BIST)
+    universe = {s: store.read(Market.BIST, s) for s in targets}
+    missing = [s for s, bars in universe.items() if bars.empty]
+    if missing:
+        typer.echo(f"Verisi olmayan hisseler atlandı: {' '.join(missing)}", err=True)
+    universe = {s: bars for s, bars in universe.items() if not bars.empty}
+    if not universe:
+        typer.echo("Backtest için veri yok. Önce: borsa data update", err=True)
+        raise typer.Exit(1)
+
+    bench = store.read(Market.INDEX, settings.benchmark)
+    if bench.empty:
+        typer.echo(f"{settings.benchmark} verisi yok; kıyaslama olmadan devam ediliyor.", err=True)
+
+    typer.echo(f"{chosen.title}: {len(universe)} hisse üzerinde deneniyor...")
+    try:
+        result = run_backtest(
+            chosen, universe, config, benchmark=bench, benchmark_name=settings.benchmark
+        )
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+
+    summary = summarize(result)
+    s, b, t = summary.strategy, summary.benchmark, summary.trades
+    typer.echo(f"Dönem              : {summary.start} – {summary.end}")
+    typer.echo(f"Son değer          : {num(result.equity.iloc[-1])} TL")
+    for label, mine, theirs in [
+        ("Toplam getiri", s.total_return, b.total_return if b else None),
+        ("Yıllık getiri", s.cagr, b.cagr if b else None),
+        ("En büyük düşüş", s.max_drawdown, b.max_drawdown if b else None),
+    ]:
+        versus = f"   ({settings.benchmark}: {pct(theirs)})" if theirs is not None else ""
+        typer.echo(f"{label:<19}: {pct(mine)}{versus}")
+    typer.echo(f"Sharpe (rf=0)      : {num(s.sharpe, 2)}")
+    typer.echo(
+        f"İşlemler           : {t.count} kapandı, {t.open_count} açık, "
+        f"kazanma oranı {pct(t.win_rate, 0)}"
+    )
+
+    if not no_report:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        path = report or settings.data_dir / "reports" / f"backtest-{chosen.name}-{stamp}.html"
+        write_report(result, path, title=f"Backtest: {chosen.title}")
+        typer.echo(f"Rapor: {path}")

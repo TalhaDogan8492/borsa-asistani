@@ -46,6 +46,7 @@ class BistSource:
         client: Any = None,
         min_interval: float = 0.5,
         now: Callable[[], datetime] = clock.now,
+        market: Market = Market.BIST,
     ):
         """
         Args:
@@ -53,7 +54,10 @@ class BistSource:
             client: borsapy modülü. Testlerde sahtesi verilir; verilmezse gerçeği yüklenir.
             min_interval: İki istek arasındaki en kısa süre (saniye).
             now: Şu anki zamanı veren fonksiyon (testlerde sabitlenir).
+            market: Verinin depoda hangi pazar altında tutulacağı. Endeks verisi
+                (XU100 gibi) aynı kaynaktan `Market.INDEX` ile çekilir.
         """
+        self.market = market
         self.universe = universe
         self._client = client
         self.min_interval = min_interval
