@@ -37,3 +37,56 @@ jobs:
 
       - name: CLI çalışıyor mu?
         run: uv run borsa --help
+
+  docker:
+    name: Docker imajı
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: İmajı derle
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: borsa-asistani:deneme
+          build-args: BORSA_REVISION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: İmaj çalışıyor mu?
+        run: |
+          set -euo pipefail
+          image=borsa-asistani:deneme
+          docker run --rm "$image" borsa --version | tee /dev/stderr | grep -q "(${GITHUB_SHA::7})"
+          test "$(docker run --rm "$image" id -u)" = 1000
+
+          # web paneli: parola ile başlat, sağlık kontrolü ve sayfalar
+          hash=$(docker run --rm "$image" python -c \
+            "from borsa_asistani.web.auth import hash_password; print(hash_password('deneme-parola'))")
+          docker run -d --name web -p 8000:8000 \
+            -e BORSA_WEB_PASSWORD_HASH="$hash" -e BORSA_WEB_SECRET_KEY=ci-anahtari \
+            "$image" borsa web --host 0.0.0.0
+          for _ in $(seq 30); do curl -fsS localhost:8000/saglik && break; sleep 1; done
+          curl -fsS -o /dev/null localhost:8000/giris
+          curl -fsS -o /dev/null localhost:8000/static/app.css
+          docker exec web python -m borsa_asistani.ops.health web
+          if docker exec web python -m borsa_asistani.ops.health zamanlayici; then
+            echo "Kalp atışı yokken sağlık kontrolü başarılı olmamalı" && exit 1
+          fi
+
+          # veri klasörüne yazma, portföy ve yedek
+          docker exec web borsa portfolio create deneme --strategy trend
+          docker exec web borsa backup
+          docker exec web borsa backup list | grep -q "borsa-"
+          docker logs web
+
+      - name: Compose dosyası geçerli mi?
+        run: |
+          touch .env
+          docker compose config --quiet
+          BORSA_DOMAIN=borsa.ornek.com docker compose config | grep -q "BORSA_DOMAIN: borsa.ornek.com"

@@ -1,0 +1,80 @@
+# Borsa Asistanı — sunucu kurulumu (ayrıntılar: docs/SUNUCU.md)
+#
+#   bot   : Telegram botu; her işlem günü günlük döngü, rapor ve yedek
+#   web   : web paneli; dışarıya kapalı, yalnızca Caddy üzerinden erişilir
+#   caddy : HTTPS (Let's Encrypt sertifikası kendiliğinden alınır ve yenilenir)
+#
+# Ayarlar ve gizli bilgiler bu klasördeki .env dosyasındadır (.env.example'a bakın).
+# Başlatmak: docker compose up -d     Durum: docker compose ps     Log: docker compose logs -f
+
+name: borsa
+
+x-app: &app
+  image: ${BORSA_IMAGE:-ghcr.io/talhadogan8492/borsa-asistani:latest}
+  env_file: .env
+  volumes:
+    - veri:/data
+  restart: unless-stopped
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: local
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  bot:
+    <<: *app
+    command: ["borsa", "bot", "--at", "${BORSA_RUN_AT:-18:45}"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "borsa_asistani.ops.health", "zamanlayici"]
+      interval: 1m
+      timeout: 10s
+      retries: 3
+      start_period: 1m
+      start_interval: 5s
+
+  web:
+    <<: *app
+    command: ["borsa", "web", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      BORSA_WEB_SECURE_COOKIE: "true"
+      # web'in portu dışarı açılmaz, ona yalnızca Caddy ulaşır: Caddy'nin ilettiği
+      # gerçek istemci adresine (giriş deneme sınırı için) güvenilir
+      BORSA_WEB_TRUSTED_PROXIES: "*"
+      # /saglik botun kalp atışını da denetler (dış izleme servisleri için)
+      BORSA_HEALTH_SCHEDULER: "true"
+    healthcheck:
+      test: ["CMD", "python", "-m", "borsa_asistani.ops.health", "web"]
+      interval: 1m
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+      start_interval: 5s
+
+  caddy:
+    image: caddy:2.11-alpine
+    restart: unless-stopped
+    depends_on: [web]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      BORSA_DOMAIN: ${BORSA_DOMAIN:-localhost}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-veri:/data
+      - caddy-ayar:/config
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  veri:
+  caddy-veri:
+  caddy-ayar:

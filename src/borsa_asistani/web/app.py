@@ -44,6 +44,7 @@ log = get_logger(__name__)
 HERE = Path(__file__).parent
 SESSION_COOKIE = "borsa_oturum"
 SESSION_DAYS = 7
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 #: Sayfalar için içerik güvenlik politikası: betikler yalnızca bu sunucudan ve
 #: sürümü sabitlenmiş, bütünlük karması doğrulanan CDN dosyalarından yüklenir.
@@ -151,6 +152,13 @@ def create_app(
         response.headers.setdefault("X-Frame-Options", "DENY")
         if response.headers.get("content-type", "").startswith("text/html"):
             response.headers.setdefault("Cache-Control", "no-store")
+        if (
+            settings.web_secure_cookie
+            and request.url.scheme == "https"
+            and request.url.hostname not in LOCAL_HOSTS
+        ):
+            # tarayıcı bu siteye bir yıl boyunca yalnızca HTTPS ile bağlansın
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
         return response
 
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")

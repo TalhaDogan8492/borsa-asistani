@@ -49,7 +49,11 @@ def create_backup(data_dir: Path, keep: int | None = 14, now: datetime | None = 
 
     folder = backup_dir(data_dir)
     folder.mkdir(parents=True, exist_ok=True)
-    stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    if now is None:
+        from borsa_asistani.core import clock  # İstanbul saati (imajda sistem saat dilimi yok)
+
+        now = clock.now()
+    stamp = now.strftime("%Y%m%d-%H%M%S")
     target = folder / f"{PREFIX}{stamp}.zip"
     counter = 1
     while target.exists():  # aynı saniyede ikinci yedek (ör. geri yükleme öncesi) ezmesin

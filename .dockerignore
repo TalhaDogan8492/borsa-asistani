@@ -1,0 +1,9 @@
+# İmaja yalnızca derleme için gerekenler girer; gizli bilgiler ve yerel veri asla.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!src/
+**/__pycache__
+**/*.py[cod]

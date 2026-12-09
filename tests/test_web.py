@@ -327,6 +327,16 @@ def test_portfoy_sayfasi_veriyi_degistirmez(client, settings):
     assert before == after
 
 
+def test_hsts_yalnizca_https_ve_gercek_alan_adinda(settings):
+    secure = settings.model_copy(update={"web_secure_cookie": True})
+    client = TestClient(create_app(secure), base_url="https://borsa.ornek.com")
+    assert client.get("/giris").headers["strict-transport-security"] == "max-age=31536000"
+    local = TestClient(create_app(secure), base_url="https://localhost")
+    assert "strict-transport-security" not in local.get("/giris").headers
+    plain = TestClient(create_app(settings), base_url="https://borsa.ornek.com")
+    assert "strict-transport-security" not in plain.get("/giris").headers
+
+
 def test_saglik(settings):
     from borsa_asistani.core import clock
     from borsa_asistani.ops.health import beat
