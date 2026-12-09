@@ -41,7 +41,7 @@ def test_data_akisi(monkeypatch):
     from borsa_asistani import cli
 
     src = FakeSource({"THYAO": make_bars(date(2026, 1, 5), date(2026, 1, 30))})
-    monkeypatch.setattr(cli, "_source", lambda: src)
+    monkeypatch.setattr(cli, "_source", lambda market=None: src)
 
     result = runner.invoke(app, ["data", "update"])
     assert result.exit_code == 0, result.output
@@ -64,7 +64,7 @@ def test_data_update_hepsi_hataliysa_cikis_kodu(monkeypatch):
 
     from borsa_asistani import cli
 
-    monkeypatch.setattr(cli, "_source", lambda: FakeSource())
+    monkeypatch.setattr(cli, "_source", lambda market=None: FakeSource())
     result = runner.invoke(app, ["data", "update", "YOK"])
     assert result.exit_code == 1
 
@@ -72,3 +72,32 @@ def test_data_update_hepsi_hataliysa_cikis_kodu(monkeypatch):
 def test_data_bos_depo():
     assert "Depo boş" in runner.invoke(app, ["data", "status"]).output
     assert runner.invoke(app, ["data", "show", "THYAO"]).exit_code == 1
+
+
+def test_strategies_ve_backtest(monkeypatch, tmp_path):
+    from datetime import date
+
+    from helpers import make_bars
+
+    from borsa_asistani.core.config import get_settings
+    from borsa_asistani.data.models import Market
+    from borsa_asistani.storage.bars import BarStore
+
+    store = BarStore(get_settings().data_dir)
+    for symbol, step in [("THYAO", 0.5), ("ASELS", -0.2)]:
+        store.write(Market.BIST, symbol, make_bars(date(2024, 1, 1), date(2025, 12, 31), 200, step))
+    store.write(Market.INDEX, "XU100", make_bars(date(2024, 1, 1), date(2025, 12, 31), 100, 0.1))
+
+    result = runner.invoke(app, ["strategies"])
+    assert "trend" in result.output and "donus" in result.output
+
+    report = tmp_path / "rapor.html"
+    result = runner.invoke(
+        app, ["backtest", "trend", "--start", "2025-01-01", "--report", str(report)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "XU100" in result.output
+    assert report.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+
+    assert runner.invoke(app, ["backtest", "yok"]).exit_code == 2
+    assert runner.invoke(app, ["backtest", "trend", "YOKHISSE", "--no-report"]).exit_code == 1

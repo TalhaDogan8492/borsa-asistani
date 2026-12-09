@@ -38,6 +38,13 @@ class Settings(BaseSettings):
     bist_universe: str = Field(
         default="XU100", description="Takip edilen hisseleri belirleyen endeks"
     )
+    benchmark: str = Field(default="XU100", description="Kıyaslama endeksi")
+    commission_rate: float = Field(
+        default=0.0015, ge=0, lt=0.1, description="Alış ve satışta ayrı ayrı komisyon (BSMV dahil)"
+    )
+    slippage: float = Field(
+        default=0.001, ge=0, lt=0.1, description="Açılış fiyatına göre aleyhte kayma oranı"
+    )
     request_interval: float = Field(
         default=0.5, ge=0, description="Veri kaynağına iki istek arasındaki en kısa süre (sn)"
     )
