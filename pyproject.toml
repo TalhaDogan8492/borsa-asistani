@@ -1,0 +1,48 @@
+[project]
+name = "borsa-asistani"
+version = "0.1.0"
+description = "BIST üzerinde sanal cüzdanla çalışan kişisel borsa asistanı"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "TalhaDogan8492", email = "185112200+TalhaDogan8492@users.noreply.github.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "pydantic-settings>=2.16.4",
+    "typer>=0.29.3",
+    "tzdata>=2026.6",
+]
+
+[project.scripts]
+borsa = "borsa_asistani.cli:app"
+
+[build-system]
+requires = ["uv_build>=0.11.9,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -m 'not live'"
+markers = [
+    "live: gerçek internet kaynaklarına bağlanan testler (varsayılan kapalı; çalıştırmak için: uv run pytest -m live)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+# E/F: temel hatalar, I: import sırası, B: sık yapılan hatalar, UP: güncel Python yazımı,
+# SIM: sadeleştirme, RUF: ruff'a özgü kurallar
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+# RUF001-003: Türkçe metindeki ı, İ gibi harfleri "belirsiz karakter" sayar; Türkçe projede kapalı
+ignore = ["RUF001", "RUF002", "RUF003"]

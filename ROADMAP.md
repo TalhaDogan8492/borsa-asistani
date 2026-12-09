@@ -32,11 +32,11 @@ Sinyaller Telegram'a gelir, portföy ve analizler web panelinde görünür.
 Her faz birkaç küçük adımdan oluşur; her adım = bir dal + bir PR + testler.
 
 ### Faz 0 — Temel (v0.0)
-- [ ] Repo, `uv` paket iskeleti, `src/` yapısı
-- [ ] `ruff`, `pytest`, `pre-commit` kurulumu
-- [ ] GitHub Actions: her PR'da lint + test
-- [ ] Ayarlar (`pydantic-settings`, `.env`), loglama, BIST saat dilimi yardımcıları
-- [ ] README, LICENSE, sorumluluk reddi
+- [x] Repo, `uv` paket iskeleti, `src/` yapısı
+- [x] `ruff`, `pytest`, `pre-commit` kurulumu
+- [x] GitHub Actions: her PR'da lint + test
+- [x] Ayarlar (`pydantic-settings`, `.env`), loglama, BIST saat dilimi yardımcıları
+- [x] README, LICENSE, sorumluluk reddi
 
 **Bitti sayılır:** Boş proje CI'da yeşil, `uv run borsa --help` çalışıyor.
 
