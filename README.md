@@ -32,6 +32,21 @@ uv run borsa status     # BIST saati ve seans durumu
 uv run borsa config     # geçerli ayarlar (gizli bilgiler maskelenir)
 ```
 
+### Veri
+
+```bash
+uv run borsa data update               # BIST 100'ün tamamını indir/güncelle
+uv run borsa data update THYAO ASELS   # yalnızca seçili hisseler
+uv run borsa data update --full        # kayıtlıyı yok say, tüm geçmişi baştan indir
+uv run borsa data status               # depoda ne var, güncel mi?
+uv run borsa data show THYAO -n 10     # son 10 gün
+uv run borsa data check                # veri kalitesi denetimi
+```
+
+Veri `~/borsa_veri/bars/BIST/` altında, hisse başına bir Parquet dosyası olarak durur
+(`BORSA_DATA_DIR` ile değiştirilebilir). Fiyatlar bölünme/bedelsiz için düzeltilmiştir,
+~15 dk gecikmelidir ve yalnızca seansı kesinleşmiş günler kaydedilir.
+
 ## Geliştirme
 
 ```bash
@@ -49,7 +64,9 @@ CI (lint + test) geçmeden birleştirme yapılmaz.
 
 | Klasör | Görevi |
 | --- | --- |
-| `src/borsa_asistani/core` | Ayarlar, loglama, BIST saati |
+| `src/borsa_asistani/core` | Ayarlar, loglama, BIST saati ve tatil takvimi |
+| `src/borsa_asistani/data` | Veri modeli, BIST adaptörü, güncelleyici, kalite kontrolleri |
+| `src/borsa_asistani/storage` | Parquet + DuckDB fiyat deposu |
 | `src/borsa_asistani/cli.py` | `borsa` komut satırı arayüzü |
 | `tests/` | Testler |
 

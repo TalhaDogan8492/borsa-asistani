@@ -14,7 +14,7 @@ build/
 !.env.example
 
 # Yerel veri
-data/
+/data/
 *.parquet
 *.duckdb
 *.sqlite
