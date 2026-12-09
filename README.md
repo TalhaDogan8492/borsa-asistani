@@ -62,7 +62,39 @@ Her çalıştırma `~/borsa_veri/reports/` altına grafikli bir HTML rapor yazar
 (`--report yol.html` ile değiştirilebilir, `--no-report` ile kapatılır).
 İşlemler sinyalin ertesi günü açılışta gerçekleşir; komisyon ve kayma her iki yönde düşülür.
 
+Risk kuralları backtest ve sanal cüzdanda aynıdır:
+
+| Seçenek | Varsayılan | Anlamı |
+| --- | --- | --- |
+| `--max-positions` | 10 | En fazla pozisyon; her pozisyona portföy değerinin 1/N'i ayrılır |
+| `--stop-atr` | yok | Stop-loss: ör. `3` → alış fiyatının 3 ATR(14) altı |
+| `--sector-limit` | 3 | Aynı sektörden en fazla hisse (`borsa data sectors` gerekir) |
+
+Stop ile çıkılan hisse 10 işlem günü boyunca yeniden alınmaz.
+
+2014–2026 BIST 100 denemesinde (trend stratejisi, 10 pozisyon) ATR stop'u getiriyi
+her ayarda düşürdü; çıkışı zaten strateji yapıyor. Sektör sınırı 3 ise yıllık getiriyi
+%28,4'ten %33,4'e çıkardı. Bu yüzden stop varsayılan olarak kapalıdır.
+
 > Sonuçlar hayatta kalma yanlılığı içerir: hisse evreni bugünkü BIST 100 bileşenleridir.
+
+### Sanal cüzdan
+
+```bash
+uv run borsa data sectors                              # sektör bilgisi (bir kez, birkaç dakika)
+uv run borsa portfolio create trend --strategy trend   # 100.000 TL'lik sanal portföy
+uv run borsa portfolio create donus --strategy donus --cash 50000 --max-positions 5
+uv run borsa run                                       # veriyi güncelle ve portföyleri işle
+uv run borsa portfolio list                            # tüm portföylerin özeti
+uv run borsa portfolio show trend                      # pozisyonlar, bekleyen emirler, işlemler
+uv run borsa scheduler                                 # her işlem günü 18:45'te kendiliğinden çalış
+```
+
+Her akşam kesinleşen kapanış fiyatlarıyla sinyaller üretilir ve emirler planlanır; emirler
+ertesi işlem gününün açılış fiyatından, BIST fiyat adımına yuvarlanarak gerçekleşir.
+Program birkaç gün çalışmazsa sonraki `run` kaçırılan günleri sırayla işler.
+Portföyler `~/borsa_veri/portfoy.sqlite` dosyasında durur. Nakit temettüler henüz
+hesaba katılmaz.
 
 ## Geliştirme
 
@@ -83,10 +115,12 @@ CI (lint + test) geçmeden birleştirme yapılmaz.
 | --- | --- |
 | `src/borsa_asistani/core` | Ayarlar, loglama, BIST saati ve tatil takvimi |
 | `src/borsa_asistani/data` | Veri modeli, BIST adaptörü, güncelleyici, kalite kontrolleri |
-| `src/borsa_asistani/storage` | Parquet + DuckDB fiyat deposu |
+| `src/borsa_asistani/storage` | Parquet + DuckDB fiyat deposu, hisse/sektör bilgisi |
 | `src/borsa_asistani/analysis` | Teknik indikatörler (SMA, EMA, RSI, MACD, ATR...) |
 | `src/borsa_asistani/strategies` | Strateji arayüzü, trend takibi, ortalamaya dönüş |
+| `src/borsa_asistani/trading` | Backtest ve sanal cüzdanın ortak kuralları: risk, emir planı, gerçekleşme |
 | `src/borsa_asistani/backtest` | Backtest motoru, performans ölçütleri, HTML rapor |
+| `src/borsa_asistani/portfolio` | Sanal cüzdan: SQLite veritabanı ve günlük döngü |
 | `src/borsa_asistani/cli.py` | `borsa` komut satırı arayüzü |
 | `tests/` | Testler |
 

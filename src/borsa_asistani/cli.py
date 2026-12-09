@@ -40,8 +40,10 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
-#: Backtest ve sanal portföy için ortak varsayılan risk ayarları
-DEFAULT_STOP_ATR = 3.0
+#: Backtest ve sanal portföy için ortak varsayılan risk ayarları. 2014-2026 BIST 100
+#: denemesinde ATR stop'u trend stratejisinin getirisini her ayarda düşürdü (çıkışı zaten
+#: strateji yapıyor), sektör sınırı 3 ise iyileştirdi; bu yüzden stop isteğe bağlı.
+DEFAULT_STOP_ATR = None
 DEFAULT_SECTOR_LIMIT = 3
 
 data_app = typer.Typer(help="Fiyat verisini indir, güncelle ve denetle.", no_args_is_help=True)
@@ -250,9 +252,9 @@ def backtest(
     cash: Annotated[float | None, typer.Option(help="Başlangıç nakdi (TL)")] = None,
     max_positions: Annotated[int, typer.Option(min=1, help="Aynı anda en fazla pozisyon")] = 10,
     stop_atr: Annotated[
-        float, typer.Option(help="Stop-loss: alış fiyatının bu kadar ATR altı")
+        float | None,
+        typer.Option(help="Stop-loss: alış fiyatının bu kadar ATR altı (ör. 3); varsayılan yok"),
     ] = DEFAULT_STOP_ATR,
-    no_stop: Annotated[bool, typer.Option("--no-stop", help="Stop-loss kullanma")] = False,
     sector_limit: Annotated[
         int | None, typer.Option(help="Aynı sektörden en fazla hisse (sektör verisi gerekir)")
     ] = DEFAULT_SECTOR_LIMIT,
@@ -269,7 +271,7 @@ def backtest(
             initial_cash=cash if cash is not None else float(settings.initial_cash),
             risk=RiskConfig(
                 max_positions=max_positions,
-                stop_atr=None if no_stop else stop_atr,
+                stop_atr=stop_atr,
                 max_per_sector=sector_limit,
             ),
             commission_rate=commission if commission is not None else settings.commission_rate,
@@ -390,9 +392,9 @@ def portfolio_create(
     cash: Annotated[float | None, typer.Option(help="Başlangıç nakdi (TL)")] = None,
     max_positions: Annotated[int, typer.Option(min=1, help="En fazla pozisyon")] = 10,
     stop_atr: Annotated[
-        float, typer.Option(help="Stop-loss: alış fiyatının bu kadar ATR altı")
+        float | None,
+        typer.Option(help="Stop-loss: alış fiyatının bu kadar ATR altı (ör. 3); varsayılan yok"),
     ] = DEFAULT_STOP_ATR,
-    no_stop: Annotated[bool, typer.Option("--no-stop", help="Stop-loss kullanma")] = False,
     sector_limit: Annotated[
         int | None, typer.Option(help="Sektör başına en fazla hisse (sektör verisi gerekir)")
     ] = DEFAULT_SECTOR_LIMIT,
@@ -402,7 +404,7 @@ def portfolio_create(
     try:
         risk = RiskConfig(
             max_positions=max_positions,
-            stop_atr=None if no_stop else stop_atr,
+            stop_atr=stop_atr,
             max_per_sector=sector_limit,
         )
         with _db() as db:
