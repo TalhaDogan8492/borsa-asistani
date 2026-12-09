@@ -82,9 +82,12 @@ Her faz birkaç küçük adımdan oluşur; her adım = bir dal + bir PR + testle
 **Bitti sayılır:** Bilgisayarında çalışan asistan, her gün Telegram'dan rapor gönderiyor. → **İlk kullanılabilir sürüm**
 
 ### Faz 5 — Web panel (v0.5)
-- [ ] FastAPI uygulaması ve basit giriş koruması
-- [ ] Sayfalar: özet (dashboard), portföy, hisse detay grafiği, sinyal geçmişi, backtest sonuçları
-- [ ] Cüzdan değeri vs. XU100 grafiği
+- [x] FastAPI uygulaması ve basit giriş koruması (PBKDF2 parola özeti, imzalı oturum çerezi,
+  hatalı deneme sınırı, içerik güvenlik politikası)
+- [x] Sayfalar: özet (dashboard), portföy, hisse detay grafiği, sinyal geçmişi, backtest sonuçları
+  (ayrıca tüm hisselerin listesi)
+- [x] Cüzdan değeri vs. XU100 grafiği
+- [x] CLI: `borsa web`, `borsa web password`
 
 **Bitti sayılır:** Tarayıcıdan portföy ve grafikler izlenebiliyor.
 
