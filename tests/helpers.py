@@ -1,0 +1,52 @@
+"""Testlerde ortak kullanılan sahte veri üreticileri."""
+
+from datetime import date
+
+import pandas as pd
+
+from borsa_asistani.core import clock
+from borsa_asistani.data.models import Instrument, Market, validate_bars
+
+
+def make_bars(start: date, end: date, first_close: float = 100.0, step: float = 1.0):
+    """`start`-`end` arasındaki her işlem günü için düzgün, geçerli fiyatlar."""
+    days = clock.trading_days(start, end)
+    closes = [first_close + i * step for i in range(len(days))]
+    return validate_bars(
+        pd.DataFrame(
+            {
+                "date": pd.to_datetime(days),
+                "open": closes,
+                "high": [c + 1 for c in closes],
+                "low": [c - 1 for c in closes],
+                "close": closes,
+                "volume": [1_000_000.0] * len(days),
+            }
+        )
+    )
+
+
+class FakeSource:
+    """Bellekteki tablolardan veri veren sahte kaynak."""
+
+    name = "sahte"
+    market = Market.BIST
+
+    def __init__(self, data: dict[str, pd.DataFrame] | None = None):
+        self.data = data or {}
+        self.calls: list[tuple[str, date | None]] = []
+        self.fail: set[str] = set()
+
+    def list_instruments(self) -> list[Instrument]:
+        return [Instrument(symbol, symbol, Market.BIST) for symbol in sorted(self.data)]
+
+    def fetch_bars(self, symbol: str, start: date | None = None) -> pd.DataFrame:
+        from borsa_asistani.data.base import DataSourceError
+
+        self.calls.append((symbol, start))
+        if symbol in self.fail or symbol not in self.data:
+            raise DataSourceError(f"{symbol} bulunamadı")
+        bars = self.data[symbol]
+        if start is not None:
+            bars = bars[bars["date"] >= pd.Timestamp(start)]
+        return bars.reset_index(drop=True)
