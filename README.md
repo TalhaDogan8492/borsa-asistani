@@ -144,6 +144,45 @@ yeniden denenir.
 Bot yalnızca `BORSA_TELEGRAM_CHAT_ID`'deki sohbete yanıt verir; başka birinden gelen mesajlar
 yanıtsız kalır ve loglanır. Bot bilgisayarda çalıştığı sürece yanıt verir (sunucuya taşıma: Faz 6).
 
+### Web paneli
+
+Portföyler, grafikler ve sinyal geçmişi tarayıcıda izlenir. Panel yalnızca okur; portföyleri
+`borsa run` / `borsa bot` günceller.
+
+**1. Parola belirle.** Komut, `.env` dosyasına yazılacak iki satır üretir (parolanın kendisi
+saklanmaz, yalnızca özeti):
+
+```bash
+uv run borsa web password
+# BORSA_WEB_PASSWORD_HASH=pbkdf2_sha256:600000:...
+# BORSA_WEB_SECRET_KEY=...
+```
+
+**2. Başlat** ve tarayıcıda <http://127.0.0.1:8000> adresini aç:
+
+```bash
+uv run borsa web                  # parolalı
+uv run borsa web --port 9000      # farklı port
+uv run borsa web --no-auth        # parolasız (yalnızca 127.0.0.1 üzerinde)
+```
+
+| Sayfa | İçerik |
+| --- | --- |
+| Özet | Portföy kartları (değer, günlük/toplam getiri, XU100), getiri grafiği, bekleyen emirler, son olaylar |
+| Portföy | Değer ve XU100 grafiği, düşüş ve işlem istatistikleri, pozisyonlar, kapanan işlemler |
+| Hisseler | Tüm hisseler: son fiyat, günlük ve ~1 aylık değişim; arama ve sıralama |
+| Hisse | Mum grafiği, SMA50/200, hacim, portföy işlemleri; indikatörler ve strateji durumu |
+| Sinyaller | Tüm emirlerin geçmişi; portföy, durum ve hisseye göre süzme |
+| Backtest | `borsa backtest` ile üretilen HTML raporlar |
+
+Aynı adresten 15 dakikada 5 hatalı parola denemesi olursa giriş geçici olarak kapanır.
+Oturum 7 gün geçerlidir; parola değişince eski oturumlar düşer. Grafikler
+[Lightweight Charts](https://www.tradingview.com/lightweight-charts/) ile çizilir ve
+kitaplık sürümü sabitlenmiş olarak CDN'den yüklenir (internet bağlantısı gerekir).
+
+Evdeki başka bir cihazdan açmak için `BORSA_WEB_HOST=0.0.0.0` yapın. İnternete açmadan önce
+HTTPS gerekir (Faz 6: Caddy).
+
 ## Geliştirme
 
 ```bash
@@ -170,6 +209,7 @@ CI (lint + test) geçmeden birleştirme yapılmaz.
 | `src/borsa_asistani/backtest` | Backtest motoru, performans ölçütleri, HTML rapor |
 | `src/borsa_asistani/portfolio` | Sanal cüzdan: SQLite veritabanı ve günlük döngü |
 | `src/borsa_asistani/notify` | Telegram: mesaj biçimleri, gönderici, bot komutları |
+| `src/borsa_asistani/web` | Web paneli: FastAPI uygulaması, şablonlar, grafikler, parola koruması |
 | `src/borsa_asistani/cli.py` | `borsa` komut satırı arayüzü |
 | `tests/` | Testler |
 

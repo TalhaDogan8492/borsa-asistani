@@ -1,0 +1,24 @@
+{% macro chart_script() -%}
+<script src="https://unpkg.com/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js"
+        integrity="sha384-oqMcaI4Wk8y8LxBb5ZeIshGgv++WObZxJFlX2Q4YR6G15wDLNptTLuNelkiGmQzX"
+        crossorigin="anonymous" defer></script>
+{%- endmacro %}
+
+{% macro chart_box(id, data, size="") -%}
+<div class="chart-legend" data-legend-for="{{ id }}"></div>
+<div class="chart {{ size }}" data-chart="{{ id }}" role="img" aria-label="Grafik"></div>
+<script type="application/json" id="{{ id }}">{{ data | tojson }}</script>
+<noscript><p class="muted">Grafik için JavaScript gerekir.</p></noscript>
+{%- endmacro %}
+
+{% macro tile(label, value, sub="", cls="") -%}
+<div class="tile">
+  <div class="tile-label">{{ label }}</div>
+  <div class="tile-value {{ cls }}">{{ value }}</div>
+  {% if sub %}<div class="tile-sub">{{ sub }}</div>{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro side(order) -%}
+<span class="side {{ 'buy' if order.side == 'alış' else 'sell' }}">{{ order.side }}</span>
+{%- endmacro %}

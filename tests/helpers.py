@@ -1,5 +1,6 @@
 """Testlerde ortak kullanılan sahte veri üreticileri."""
 
+import math
 from datetime import date
 
 import pandas as pd
@@ -21,6 +22,28 @@ def make_bars(start: date, end: date, first_close: float = 100.0, step: float = 
                 "low": [c - 1 for c in closes],
                 "close": closes,
                 "volume": [1_000_000.0] * len(days),
+            }
+        )
+    )
+
+
+def wave_bars(start: date, end: date, base: float = 100.0, period: float = 60.0, phase=0.0):
+    """Yükselen bir trend üzerinde dalgalanan fiyatlar (stratejiler alıp satsın diye)."""
+    days = clock.trading_days(start, end)
+    closes = [
+        base + 0.05 * i + base * 0.15 * math.sin(2 * math.pi * i / period + phase)
+        for i in range(len(days))
+    ]
+    opens = [closes[0], *closes[:-1]]
+    return validate_bars(
+        pd.DataFrame(
+            {
+                "date": pd.to_datetime(days),
+                "open": opens,
+                "high": [max(o, c) * 1.01 for o, c in zip(opens, closes, strict=True)],
+                "low": [min(o, c) * 0.99 for o, c in zip(opens, closes, strict=True)],
+                "close": closes,
+                "volume": [1_000_000.0 + 1000 * i for i in range(len(days))],
             }
         )
     )

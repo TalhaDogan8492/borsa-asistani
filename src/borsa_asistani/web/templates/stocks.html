@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Hisseler{% endblock %}
+{% block content %}
+<h1>Hisseler</h1>
+{% if rows %}
+<div class="toolbar">
+  <label class="sr-only" for="ara">Hisse ara</label>
+  <input id="ara" type="search" placeholder="Hisse kodu veya sektör…" data-filter="hisse-tablosu" autocomplete="off">
+  <span class="muted small">{{ rows | length }} hisse · son gün {{ rows[0].day | day }}</span>
+</div>
+<section class="card">
+  <div class="scroll tall">
+  <table id="hisse-tablosu" class="sortable">
+    <thead><tr><th>Hisse</th><th>Sektör</th><th class="num">Son</th><th class="num">Günlük</th><th class="num">~1 ay</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+    <tr>
+      <td><a href="/hisse/{{ r.symbol }}">{{ r.symbol }}</a></td>
+      <td class="muted">{{ r.sector or "—" }}</td>
+      <td class="num">{{ r.close | num(2) }}</td>
+      <td class="num {{ r.change | tone }}" data-value="{{ r.change if r.change is not none else '' }}">{{ r.change | spct }}</td>
+      <td class="num {{ r.month | tone }}" data-value="{{ r.month if r.month is not none else '' }}">{{ r.month | spct }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% else %}
+<div class="card empty">
+  <h2>Fiyat verisi yok</h2>
+  <pre>uv run borsa data update</pre>
+</div>
+{% endif %}
+{% endblock %}

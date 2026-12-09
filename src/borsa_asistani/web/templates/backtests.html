@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Backtest{% endblock %}
+{% block content %}
+<h1>Backtest sonuçları</h1>
+<p class="muted small">Bilgisayarda <code>uv run borsa backtest trend</code> ile üretilen raporlar
+  (<code>~/borsa_veri/reports/</code>). Rapor yeni sekmede açılır.</p>
+{% if reports %}
+<section class="card">
+  <table>
+    <thead><tr><th>Rapor</th><th>Oluşturulma</th><th class="num">Boyut</th></tr></thead>
+    <tbody>
+    {% for r in reports %}
+    <tr>
+      <td><a href="/backtest/rapor/{{ r.name | urlencode }}" target="_blank" rel="noopener">{{ r.name }}</a></td>
+      <td>{{ r.modified | day }}</td>
+      <td class="num">{{ (r.size / 1024) | num }} KB</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% else %}
+<div class="card empty">
+  <h2>Henüz rapor yok</h2>
+  <pre>uv run borsa backtest trend</pre>
+</div>
+{% endif %}
+{% endblock %}
