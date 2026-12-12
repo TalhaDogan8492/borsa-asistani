@@ -256,6 +256,32 @@ def performance_text(
     return "\n".join(lines)
 
 
+# --- işletim ---------------------------------------------------------------------
+
+#: Hata uyarısında gösterilecek en fazla karakter (ayrıntı loglarda)
+ERROR_DETAIL_LIMIT = 600
+
+
+def error_alert(message: str, error: str | None = None, suppressed: int = 0) -> str:
+    """Programda hata olduğunda gönderilen uyarı."""
+    lines = [f"❗ <b>Hata</b>: {esc(message[:ERROR_DETAIL_LIMIT])}"]
+    if error:
+        lines.append(f"<code>{esc(error[:ERROR_DETAIL_LIMIT])}</code>")
+    if suppressed:
+        lines.append(
+            f"<i>Önceki uyarıdan bu yana {suppressed} hata daha oldu; ayrıntı loglarda.</i>"
+        )
+    return "\n".join(lines)
+
+
+def startup_text(version: str, schedule: str) -> str:
+    return f"🟢 <b>Borsa Asistanı</b> başladı · sürüm {esc(version)}\n{esc(schedule)}"
+
+
+def backup_caption(name: str, size: int) -> str:
+    return f"💾 Yedek: {esc(name)} ({size / 1024:.0f} KB)"
+
+
 # --- bölme -----------------------------------------------------------------------
 
 

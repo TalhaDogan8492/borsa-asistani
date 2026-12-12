@@ -61,6 +61,18 @@ class Settings(BaseSettings):
     web_secure_cookie: bool = Field(
         default=False, description="Oturum çerezi yalnızca HTTPS ile gönderilsin (sunucuda: true)"
     )
+    web_trusted_proxies: str = Field(
+        default="127.0.0.1",
+        description="X-Forwarded-For başlığına güvenilen vekil adresleri (Docker'da Caddy: *)",
+    )
+    backup_keep: int = Field(default=14, ge=1, description="Saklanacak en fazla yedek sayısı")
+    backup_telegram: bool = Field(
+        default=False, description="Günlük yedek Telegram'a da (sessizce) gönderilsin"
+    )
+    health_scheduler: bool = Field(
+        default=False,
+        description="/saglik zamanlayıcının kalp atışını da denetlesin (sunucuda: true)",
+    )
 
     @property
     def log_dir(self) -> Path:

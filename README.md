@@ -142,7 +142,9 @@ düzeltmesi gibi olaylar ayrıca "Uyarılar" mesajıyla gelir; gönderilemezse s
 yeniden denenir.
 
 Bot yalnızca `BORSA_TELEGRAM_CHAT_ID`'deki sohbete yanıt verir; başka birinden gelen mesajlar
-yanıtsız kalır ve loglanır. Bot bilgisayarda çalıştığı sürece yanıt verir (sunucuya taşıma: Faz 6).
+yanıtsız kalır ve loglanır. Bot açılınca kısa bir "başladı" mesajı gönderir; programda bir hata
+olursa da Telegram'a uyarı gelir (en fazla 10 dakikada bir). Bot çalıştığı sürece yanıt verir;
+7/24 çalışması için bkz. [Sunucuda çalıştırma](#sunucuda-çalıştırma).
 
 ### Web paneli
 
@@ -180,8 +182,46 @@ Oturum 7 gün geçerlidir; parola değişince eski oturumlar düşer. Grafikler
 [Lightweight Charts](https://www.tradingview.com/lightweight-charts/) ile çizilir ve
 kitaplık sürümü sabitlenmiş olarak CDN'den yüklenir (internet bağlantısı gerekir).
 
-Evdeki başka bir cihazdan açmak için `BORSA_WEB_HOST=0.0.0.0` yapın. İnternete açmadan önce
-HTTPS gerekir (Faz 6: Caddy).
+Evdeki başka bir cihazdan açmak için `BORSA_WEB_HOST=0.0.0.0` yapın. İnternete yalnızca HTTPS
+arkasında açın (sunucu kurulumunda Caddy bunu yapar).
+
+`/saglik` adresi giriş istemez ve dış izleme servisleri içindir: sorun yoksa `200`, bir
+portföy son işlem gününü işlememişse veya (sunucuda) bot durmuşsa `503` döner.
+
+### Yedekleme
+
+Portföy veritabanı ve sektör listesi `<veri>/yedekler/borsa-TARİH.zip` dosyasına yedeklenir.
+`borsa bot` ve `borsa scheduler` her işlem günü döngüden sonra kendiliğinden yedek alır;
+son 14 yedek saklanır (`BORSA_BACKUP_KEEP`). `BORSA_BACKUP_TELEGRAM=true` ile her yedek
+Telegram'a da sessizce gönderilir.
+
+```bash
+uv run borsa backup                                   # şimdi yedek al
+uv run borsa backup list                              # yedekler (en yenisi başta)
+uv run borsa backup restore borsa-20261209-184912.zip # geri yükle (önce mevcut durumu yedekler)
+```
+
+Geri yüklemeden önce bot ve web panelini durdurun. Fiyat verisi yedeklenmez; `borsa data update`
+ile yeniden iner.
+
+## Sunucuda çalıştırma
+
+Asistan sunucuda Docker ile 7/24 çalışır: `bot` (Telegram, günlük döngü, yedek), `web` (panel)
+ve `caddy` (HTTPS). `main`'e giren her değişiklik CI'dan geçince GitHub Actions imajı derleyip
+`ghcr.io/talhadogan8492/borsa-asistani` adresine gönderir ve sunucuya dağıtır.
+
+```bash
+# sunucuda, docker-compose.yml ve .env bulunan klasörde
+bash deploy/guncelle.sh      # en son sürümü başlat, sağlıklı olana kadar bekle
+docker compose ps            # durum ve sağlık
+docker compose logs -f bot   # loglar
+docker compose exec bot borsa portfolio list
+```
+
+Kurulum (sunucu hazırlığı, alan adı, ilk veri, otomatik dağıtım, yedekten dönme, izleme)
+adım adım [docs/SUNUCU.md](docs/SUNUCU.md) dosyasındadır. Yerelde denemek için:
+`docker build -t borsa-yerel .` ve ardından `BORSA_IMAGE=borsa-yerel docker compose up`
+(panel: <https://localhost>, Caddy'nin yerel sertifikasıyla).
 
 ## Geliştirme
 
@@ -210,8 +250,11 @@ CI (lint + test) geçmeden birleştirme yapılmaz.
 | `src/borsa_asistani/portfolio` | Sanal cüzdan: SQLite veritabanı ve günlük döngü |
 | `src/borsa_asistani/notify` | Telegram: mesaj biçimleri, gönderici, bot komutları |
 | `src/borsa_asistani/web` | Web paneli: FastAPI uygulaması, şablonlar, grafikler, parola koruması |
+| `src/borsa_asistani/ops` | Sağlık kontrolü (kalp atışı), yedekleme ve geri yükleme |
 | `src/borsa_asistani/cli.py` | `borsa` komut satırı arayüzü |
 | `tests/` | Testler |
+| `Dockerfile`, `docker-compose.yml`, `deploy/` | Docker imajı, sunucu kurulumu, Caddy, güncelleme betiği |
+| `.github/workflows/` | CI (lint, test, Docker imajı) ve yayın (imaj + sunucuya dağıtım) |
 
 ## Lisans
 

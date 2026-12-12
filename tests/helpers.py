@@ -88,3 +88,10 @@ class FakeBot:
 
             raise NetworkError("bağlantı yok")
         self.sent.append({"chat_id": chat_id, "text": text, **kwargs})
+
+    async def send_document(self, chat_id, document, **kwargs):
+        if self.fail:
+            from telegram.error import NetworkError
+
+            raise NetworkError("bağlantı yok")
+        self.sent.append({"chat_id": chat_id, "document": document.read(), **kwargs})

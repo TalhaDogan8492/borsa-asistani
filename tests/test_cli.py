@@ -1,10 +1,10 @@
 from datetime import date
 
 import pytest
-from helpers import make_bars
+from helpers import FakeSource, make_bars
 from typer.testing import CliRunner
 
-from borsa_asistani import __version__
+from borsa_asistani import __version__, cli
 from borsa_asistani.cli import app
 from borsa_asistani.core.config import get_settings
 from borsa_asistani.data.models import Market
@@ -250,3 +250,43 @@ def test_cli_run_raporu_gonderir(monkeypatch, fake_bot):
     result = fresh_run()
     assert result.exit_code == 0
     assert "gönderilemedi" in result.output
+
+
+def test_kaynak_coktugunde_hata_loglanir(monkeypatch):
+    import logging
+
+    records: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = records.append
+    logger = logging.getLogger("borsa_asistani")
+    source = FakeSource({"THYAO": make_bars(date(2025, 1, 1), date(2025, 1, 31))})
+    source.fail = {"THYAO", "XU100"}
+    monkeypatch.setattr(cli, "_source", lambda market=None: source)
+    logger.addHandler(handler)
+    try:
+        cli.run_cycle()
+    finally:
+        logger.removeHandler(handler)
+    [error] = [r for r in records if r.levelno == logging.ERROR]
+    assert "hiçbiri indirilemedi" in error.getMessage()
+
+
+def test_gunluk_yedek_ve_uyari(monkeypatch, fake_bot, capsys):
+    from borsa_asistani.ops.backup import list_backups
+
+    monkeypatch.setenv("BORSA_TELEGRAM_BOT_TOKEN", "123:ABC")
+    monkeypatch.setenv("BORSA_TELEGRAM_CHAT_ID", str(CHAT_ID))
+    get_settings.cache_clear()
+    cli.daily_backup()  # yedeklenecek veri yok: uyarı gider
+    assert "Yedek alınamadı" in capsys.readouterr().err
+    assert "❗" in fake_bot.sent[-1]["text"]
+
+    runner.invoke(app, ["portfolio", "create", "deneme", "--strategy", "trend"])
+    fake_bot.sent.clear()
+    cli.daily_backup()
+    assert len(list_backups(get_settings().data_dir)) == 1 and fake_bot.sent == []
+
+    monkeypatch.setenv("BORSA_BACKUP_TELEGRAM", "true")
+    get_settings.cache_clear()
+    cli.daily_backup()
+    assert fake_bot.sent[-1]["filename"].startswith("borsa-")

@@ -1,0 +1,11 @@
+# Borsa Asistanı — HTTPS vekil sunucusu (Caddy).
+#
+# Alan adı .env dosyasındaki BORSA_DOMAIN'den gelir (ör. borsa.ornek.com).
+# Sertifika Let's Encrypt'ten kendiliğinden alınır ve yenilenir. Bunun için
+# alan adının DNS kaydı bu sunucunun IP adresini göstermeli, 80 ve 443 açık olmalı.
+# Alan adı yoksa: 203-0-113-7.sslip.io biçiminde IP'den türetilen ad kullanılabilir.
+
+{$BORSA_DOMAIN} {
+	reverse_proxy web:8000
+	header -Server
+}

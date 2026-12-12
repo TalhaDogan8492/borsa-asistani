@@ -4,19 +4,25 @@ Bot yalnızca ayarlardaki sohbet kimliğine (`BORSA_TELEGRAM_CHAT_ID`) yanıt
 verir; başka birinden gelen mesajlar yanıtsız bırakılır ve loglanır.
 
 `borsa bot` aynı süreçte hem komutları dinler hem de her işlem günü akşamı
-günlük döngüyü çalıştırıp raporu gönderir.
+günlük döngüyü çalıştırıp raporu gönderir, ardından yedek alır. Programdaki
+hatalar (ERROR logları) da Telegram'a uyarı olarak gider.
 """
 
 import asyncio
+import logging
 import re
+import time as monotime
 from collections.abc import Awaitable, Callable, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import time
+from pathlib import Path
 from typing import Any, Protocol
 
 from sqlalchemy.orm import Session
 from telegram import Bot, BotCommand, Update
 from telegram.constants import ParseMode
+from telegram.error import NetworkError, TelegramError
 from telegram.ext import (
     Application,
     ApplicationHandlerStop,
@@ -27,11 +33,14 @@ from telegram.ext import (
     filters,
 )
 
+from borsa_asistani import version_text
 from borsa_asistani.core import clock
 from borsa_asistani.core.config import Settings
-from borsa_asistani.core.logger import get_logger
+from borsa_asistani.core.logger import ROOT_LOGGER, get_logger
 from borsa_asistani.data.models import Market
 from borsa_asistani.notify import messages
+from borsa_asistani.ops.backup import create_backup
+from borsa_asistani.ops.health import BEAT_INTERVAL, beat
 from borsa_asistani.portfolio.manager import (
     SessionReport,
     get_portfolio,
@@ -82,6 +91,8 @@ def credentials(settings: Settings) -> tuple[str, int] | None:
 class _MessageBot(Protocol):
     async def send_message(self, chat_id: int, text: str, **kwargs: Any) -> Any: ...
 
+    async def send_document(self, chat_id: int, document: Any, **kwargs: Any) -> Any: ...
+
 
 class TelegramSender:
     """Tek bir sohbete HTML mesaj gönderir; uzun mesajları böler."""
@@ -90,9 +101,26 @@ class TelegramSender:
         self.bot = bot
         self.chat_id = chat_id
 
-    async def send(self, text: str) -> None:
+    async def send(self, text: str, silent: bool = False) -> None:
         for part in messages.split_message(text):
-            await self.bot.send_message(chat_id=self.chat_id, text=part, parse_mode=ParseMode.HTML)
+            await self.bot.send_message(
+                chat_id=self.chat_id,
+                text=part,
+                parse_mode=ParseMode.HTML,
+                disable_notification=silent,
+            )
+
+    async def send_document(self, path: Path, caption: str = "") -> None:
+        """Dosya gönderir (sessizce; telefonda bildirim sesi çıkmaz)."""
+        with Path(path).open("rb") as file:
+            await self.bot.send_document(
+                chat_id=self.chat_id,
+                document=file,
+                filename=Path(path).name,
+                caption=caption,
+                parse_mode=ParseMode.HTML,
+                disable_notification=True,
+            )
 
 
 async def deliver(sender: TelegramSender, db: Session, reports: Sequence[SessionReport]) -> int:
@@ -126,6 +154,78 @@ def run_with_sender[T](
             return await action(TelegramSender(bot, chat_id))
 
     return asyncio.run(main())
+
+
+# --- hata uyarıları ve yedek ---------------------------------------------------------
+
+
+class TelegramAlertHandler(logging.Handler):
+    """ERROR ve üstü logları Telegram'a uyarı olarak gönderir.
+
+    Mesaj yağmuru olmasın diye en fazla `min_interval` saniyede bir uyarı gider;
+    aradaki hatalar sayılıp bir sonraki uyarıda belirtilir. Kayıt zaten başka
+    yoldan bildirildiyse `extra={"alert": False}` ile atlanır. Uyarılar botun
+    olay döngüsüne gönderilir; başka iş parçacıklarından da güvenle çağrılabilir.
+    """
+
+    def __init__(
+        self,
+        sender: TelegramSender,
+        loop: asyncio.AbstractEventLoop,
+        min_interval: float = 600.0,
+        clock: Callable[[], float] = monotime.monotonic,
+    ):
+        super().__init__(level=logging.ERROR)
+        self.sender = sender
+        self.loop = loop
+        self.min_interval = min_interval
+        self.clock = clock
+        self.suppressed = 0
+        self._last: float | None = None
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if not getattr(record, "alert", True) or self.loop.is_closed():
+            return
+        now = self.clock()
+        if self._last is not None and now - self._last < self.min_interval:
+            self.suppressed += 1
+            return
+        self._last = now
+        error = None
+        if record.exc_info and record.exc_info[1] is not None:
+            exc = record.exc_info[1]
+            error = f"{type(exc).__name__}: {exc}"
+        text = messages.error_alert(record.getMessage(), error, self.suppressed)
+        self.suppressed = 0
+        try:
+            future = asyncio.run_coroutine_threadsafe(self.sender.send(text), self.loop)
+        except RuntimeError:  # döngü kapanıyor
+            return
+        future.add_done_callback(self._sent)
+
+    @staticmethod
+    def _sent(future: Future) -> None:
+        if not future.cancelled() and future.exception() is not None:
+            # WARNING: bu işleyiciye geri dönmez (yalnızca ERROR ve üstü)
+            log.warning("Hata uyarısı Telegram'a gönderilemedi: %s", future.exception())
+
+
+async def backup_and_send(settings: Settings, sender: TelegramSender | None) -> Path | None:
+    """Yedek alır; ayar açıksa Telegram'a da gönderir. Hata döngüyü bozmaz."""
+    try:
+        path = await asyncio.to_thread(create_backup, settings.data_dir, settings.backup_keep)
+    except Exception:
+        log.exception("Yedek alınamadı")
+        return None
+    log.info("Yedek alındı: %s", path)
+    if settings.backup_telegram and sender is not None:
+        try:
+            await sender.send_document(
+                path, messages.backup_caption(path.name, path.stat().st_size)
+            )
+        except TelegramError as exc:
+            log.warning("Yedek Telegram'a gönderilemedi: %s", exc)
+    return path
 
 
 # --- bot ---------------------------------------------------------------------------
@@ -229,7 +329,8 @@ def _command_handler(method: Callable[[Sequence[str]], list[str]]):
         try:
             texts = await asyncio.to_thread(method, args)
         except Exception:
-            log.exception("Komut başarısız: %s %s", method.__name__, args)
+            # kullanıcı zaten yanıtı görüyor; ayrıca uyarı gönderilmez
+            log.exception("Komut başarısız: %s %s", method.__name__, args, extra={"alert": False})
             texts = ["Komut çalışırken bir hata oluştu; ayrıntı loglarda."]
         await reply(update, texts)
 
@@ -241,11 +342,27 @@ async def _unknown(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def _on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if isinstance(context.error, NetworkError):
+        # bağlantı kopukluğu: kütüphane kendisi yeniden dener; uyarı da zaten gidemez
+        log.warning("Telegram bağlantı sorunu: %s", context.error)
+        return
     log.error("Telegram botunda hata", exc_info=context.error)
 
 
+def make_heartbeat_job(data_dir: Path):
+    """Sağlık kontrolü için her dakika kalp atışı yazar (bkz. `ops.health`)."""
+
+    async def job(context: ContextTypes.DEFAULT_TYPE) -> None:
+        try:
+            beat(data_dir)
+        except OSError as exc:
+            log.warning("Kalp atışı yazılamadı: %s", exc)
+
+    return job
+
+
 def make_daily_job(services: BotServices, chat_id: int):
-    """Her işlem günü akşamı: günlük döngü → rapor ve uyarılar."""
+    """Her işlem günü akşamı: günlük döngü → rapor ve uyarılar → yedek."""
 
     async def job(context: ContextTypes.DEFAULT_TYPE) -> None:
         if not clock.is_trading_day(clock.today()):
@@ -257,7 +374,7 @@ def make_daily_job(services: BotServices, chat_id: int):
         try:
             reports = await asyncio.to_thread(services.cycle)
         except Exception as exc:
-            log.exception("Günlük döngü başarısız")
+            log.exception("Günlük döngü başarısız", extra={"alert": False})
             await sender.send(
                 f"❗ Günlük döngü başarısız: {messages.esc(type(exc).__name__)}: "
                 f"{messages.esc(exc)}"
@@ -269,19 +386,54 @@ def make_daily_job(services: BotServices, chat_id: int):
             )
         with services.open_db() as db:
             await deliver(sender, db, reports)
+        await backup_and_send(services.settings, sender)
 
     return job
 
 
 def build_application(
-    token: str, chat_id: int, services: BotServices, at: time | None = None
+    token: str,
+    chat_id: int,
+    services: BotServices,
+    at: time | None = None,
+    *,
+    alerts: bool = True,
 ) -> Application:
-    """Komutları ve (verilirse) `at` saatindeki günlük işi kurulmuş bot uygulaması."""
+    """Komutları, kalp atışını ve (verilirse) `at` saatindeki günlük işi kurulmuş bot.
+
+    `alerts=True` ise bot açılınca kısa bir "başladı" mesajı gönderir ve
+    programdaki hataları Telegram'a uyarı olarak iletir.
+    """
+    root = logging.getLogger(ROOT_LOGGER)
 
     async def post_init(application: Application) -> None:
         await application.bot.set_my_commands([BotCommand(n, d) for n, d in COMMANDS])
+        if not alerts:
+            return
+        sender = TelegramSender(application.bot, chat_id)
+        handler = TelegramAlertHandler(sender, asyncio.get_running_loop())
+        root.addHandler(handler)
+        application.bot_data["alert_handler"] = handler
+        schedule = "Günlük döngü kapalı." if at is None else f"Günlük döngü hafta içi {at:%H:%M}."
+        try:
+            await sender.send(messages.startup_text(version_text(), schedule), silent=True)
+        except TelegramError as exc:
+            log.warning("Başlangıç mesajı gönderilemedi: %s", exc)
 
-    application = Application.builder().token(token).post_init(post_init).build()
+    async def post_shutdown(application: Application) -> None:
+        handler = application.bot_data.pop("alert_handler", None)
+        if handler is not None:
+            root.removeHandler(handler)
+
+    application = (
+        Application.builder().token(token).post_init(post_init).post_shutdown(post_shutdown).build()
+    )
+    application.job_queue.run_repeating(
+        make_heartbeat_job(services.settings.data_dir),
+        interval=BEAT_INTERVAL,
+        first=0,
+        name="kalp-atisi",
+    )
     application.add_handler(TypeHandler(Update, make_guard(chat_id)), group=-1)
     commands = Commands(services)
     for name in ("portfoy", "sinyaller", "hisse", "performans", "yardim"):
