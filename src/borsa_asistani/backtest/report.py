@@ -348,6 +348,16 @@ def _legend(result: BacktestResult) -> str:
     return f'<div class="legend">{"".join(items)}</div>'
 
 
+def _entry_note(result: BacktestResult) -> str:
+    if not result.entry_limited:
+        return ""
+    return (
+        f" Endekse dönem içinde giren {result.entry_limited} hisse, giriş gününden önce "
+        "alınmadı; yine de çoğu güçlü yükselişten sonra endekse girdiği için sonuçlar "
+        "iyimser kalabilir."
+    )
+
+
 def _risk_text(cfg) -> str:
     risk = cfg.risk
     parts = [f"en fazla {risk.max_positions} pozisyon"]
@@ -405,7 +415,7 @@ günü açılışta</p>
 <h2>Uyarılar</h2>
 <p class="note">Geçmiş performans gelecekteki sonuçları garanti etmez; bu rapor yatırım tavsiyesi
 değildir. Hisse evreni bugünkü endeks bileşenlerinden oluştuğu için sonuçlar hayatta kalma
-yanlılığı içerir (geçmişte endeksten çıkan veya batan şirketler yok). Fiyatlar bölünme/bedelsiz
+yanlılığı içerir (geçmişte endeksten çıkan veya batan şirketler yok).{_entry_note(result)} Fiyatlar bölünme/bedelsiz
 için düzeltilmiştir, temettüler (kıyaslamada da) dahil değildir. Sharpe oranında risksiz faiz 0 alınmıştır.</p>
 <p class="note">borsa-asistani {__version__} · oluşturulma {datetime.now():%Y-%m-%d %H:%M}</p>
 </div></div>

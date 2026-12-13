@@ -105,6 +105,8 @@ class BacktestResult:
     #: Kıyaslama endeksi, portföyle aynı başlangıç değerine ölçeklenmiş
     benchmark: pd.Series | None = None
     benchmark_name: str | None = None
+    #: Endekse giriş gününden önce alınmasına izin verilmeyen hisse sayısı
+    entry_limited: int = 0
 
     @property
     def closed_trades(self) -> list[Trade]:
@@ -137,6 +139,7 @@ def run_backtest(
     benchmark: pd.DataFrame | None = None,
     benchmark_name: str | None = None,
     sectors: Mapping[str, str] | None = None,
+    entry_dates: Mapping[str, date] | None = None,
 ) -> BacktestResult:
     """Stratejiyi hisse evreni üzerinde dener.
 
@@ -147,6 +150,10 @@ def run_backtest(
         config: Maliyetler, nakit, tarih aralığı, risk kuralları.
         benchmark: Kıyaslama serisinin fiyat tablosu (ör. XU100, SPY).
         sectors: Hisse -> sektör (sektör sınırı için).
+        entry_dates: Hisse -> takip edilen endekse giriş günü. Hisse bu günden önce
+            alınmaz. Bugünkü endeks listesi geçmişe uygulandığında, büyük yükselişinden
+            SONRA endekse giren hisseler (ör. ABD'de PLTR, SMCI) aksi halde geçmişte
+            seçilebilir görünür; bu, sonuçları gerçek dışı iyileştirir.
     """
     config = config or BacktestConfig()
     risk, costs = config.risk, config.costs
@@ -193,6 +200,15 @@ def run_backtest(
     )
     tradable = ~np.isnan(opens) & ~np.isnan(highs) & ~np.isnan(lows) & (highs != lows)
     column = {s: c for c, s in enumerate(symbols)}
+    limited = 0
+    for symbol, entry in (entry_dates or {}).items():
+        if symbol not in column:
+            continue
+        cut = int(all_dates.searchsorted(pd.Timestamp(entry)))
+        if cut > start_index - 1:  # dönem içinde (veya sonrasında) girmiş
+            limited += 1
+        holds[:cut, column[symbol]] = False
+        scores[:cut, column[symbol]] = np.nan
 
     cash = config.initial_cash
     positions: dict[int, _Position] = {}
@@ -308,4 +324,5 @@ def run_backtest(
         trades=sorted(trades, key=lambda t: (t.entry_date, t.symbol)),
         benchmark=bench,
         benchmark_name=benchmark_name,
+        entry_limited=limited,
     )

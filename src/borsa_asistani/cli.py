@@ -34,6 +34,7 @@ from borsa_asistani.portfolio.manager import (
 )
 from borsa_asistani.storage.bars import BarStore
 from borsa_asistani.storage.instruments import (
+    load_entry_dates,
     load_instruments,
     load_sectors,
     merge_instruments,
@@ -361,6 +362,7 @@ def backtest(
             benchmark=bench,
             benchmark_name=bench_name,
             sectors=load_sectors(settings.data_dir, market),
+            entry_dates=load_entry_dates(settings.data_dir, market),
         )
     except ValueError as exc:
         typer.echo(str(exc), err=True)
@@ -378,6 +380,11 @@ def backtest(
         versus = f"   ({bench_name}: {pct(theirs)})" if theirs is not None else ""
         typer.echo(f"{label:<19}: {pct(mine)}{versus}")
     typer.echo(f"Sharpe (rf=0)      : {num(s.sharpe, 2)}")
+    if result.entry_limited:
+        typer.echo(
+            f"Not                : {result.entry_limited} hisse endekse girdiği günden önce "
+            "alınmadı (bugünkü listeyle ileriye bakmayı önlemek için)"
+        )
     typer.echo(
         f"İşlemler           : {t.count} kapandı, {t.open_count} açık, "
         f"kazanma oranı {pct(t.win_rate, 0)}"

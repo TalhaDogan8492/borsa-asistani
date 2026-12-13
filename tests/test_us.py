@@ -165,3 +165,14 @@ def test_kucuk_aralik_hatasi_onarilir_buyugu_reddedilir(caplog):
     frame.iloc[1, frame.columns.get_loc("Open")] = 90.0  # %9 altında: bozuk veri
     with pytest.raises(ValueError, match="tutarsız"):
         source(FakeYahoo(frame)).fetch_bars("HUBB")
+
+
+def test_endekse_giris_gunu_okunur():
+    page = (
+        sp500_page()
+        .replace("<th>X</th></tr>", "<th>X</th><th>Date added</th></tr>")
+        .replace("<td>x</td></tr>", "<td>x</td><td>2024-09-23</td></tr>", 1)
+    )
+    first, second = parse_sp500(page)[:2]
+    assert first.added == date(2024, 9, 23)
+    assert second.added is None

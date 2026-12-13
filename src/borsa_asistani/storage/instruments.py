@@ -2,16 +2,18 @@
 
 Bilgiler `<data_dir>/instruments.json` dosyasında piyasa başına tutulur:
 
-    {"BIST": {"THYAO": {"sector": "..."}}, "ABD": {"AAPL": {"name": "...", "sector": "..."}}}
+    {"BIST": {"THYAO": {"sector": "..."}}, "ABD": {"AAPL": {"name": "...", "sector": "...",
+                                                             "added": "1982-11-30"}}}
 
-BIST sektörleri `borsa data sectors` ile ara sıra güncellenir; ABD'de ad ve
-sektör hisse listesiyle birlikte gelir. Eski sürümlerin piyasasız (düz) dosyası
+BIST sektörleri `borsa data sectors` ile ara sıra güncellenir; ABD'de ad, sektör
+ve endekse giriş günü hisse listesiyle birlikte gelir. Eski sürümlerin piyasasız (düz) dosyası
 BIST bilgisi olarak okunur ve ilk kayıtta yeni biçime geçer.
 """
 
 import json
 import os
 from collections.abc import Iterable
+from datetime import date
 from pathlib import Path
 
 from borsa_asistani.data.models import Instrument, Market
@@ -37,6 +39,17 @@ def _load_all(data_dir: Path) -> dict[str, dict[str, Info]]:
 def load_instruments(data_dir: Path, market: Market = Market.BIST) -> dict[str, Info]:
     """Hisse kodu -> {"name": ..., "sector": ...}. Kayıt yoksa boş."""
     return dict(_load_all(data_dir).get(str(market), {}))
+
+
+def load_entry_dates(data_dir: Path, market: Market) -> dict[str, date]:
+    """Hisse kodu -> takip edilen endekse giriş günü (bilinenler)."""
+    result = {}
+    for symbol, info in load_instruments(data_dir, market).items():
+        try:
+            result[symbol] = date.fromisoformat(info["added"])
+        except (KeyError, ValueError):
+            continue
+    return result
 
 
 def load_sectors(data_dir: Path, market: Market = Market.BIST) -> dict[str, str]:
@@ -73,6 +86,8 @@ def merge_instruments(data_dir: Path, items: Iterable[Instrument], market: Marke
             info["name"] = item.name
         if item.sector:
             info["sector"] = item.sector
+        if item.added:
+            info["added"] = item.added.isoformat()
         changed += info != before
     if changed:
         save_instruments(data_dir, instruments, market)

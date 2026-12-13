@@ -16,6 +16,7 @@ Satırlar tarihe göre sıralıdır ve her gün yalnızca bir kez bulunur.
 """
 
 from dataclasses import dataclass
+from datetime import date
 
 import pandas as pd
 
@@ -34,6 +35,8 @@ class Instrument:
     currency: str = ""
     #: Kaynak listeyle birlikte veriyorsa sektör (ör. ABD'de GICS sektörü)
     sector: str = ""
+    #: Hissenin takip edilen endekse giriş günü (biliniyorsa; backtest'te kullanılır)
+    added: date | None = None
 
 
 class BarValidationError(ValueError):

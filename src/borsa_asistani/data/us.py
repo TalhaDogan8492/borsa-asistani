@@ -16,7 +16,8 @@ veya gerçek zamanlı bir sağlayıcıyla değiştirilebilir.
   onarılıp loglanır (bkz. `_repair_range`), büyükleri bozuk veri sayılır.
 
 Hisse listesi Wikipedia'daki "List of S&P 500 companies" tablosundan okunur;
-GICS sektörleri de oradan gelir. Hisse kodları Yahoo biçimindedir (BRK.B → BRK-B).
+GICS sektörleri ve hissenin endekse giriş günü de oradan gelir. Hisse kodları
+Yahoo biçimindedir (BRK.B → BRK-B).
 """
 
 import time
@@ -105,6 +106,7 @@ def parse_sp500(html: str) -> list[Instrument]:
         raise DataSourceError(
             f"S&P 500 tablosunun sütunları beklenenden farklı: {header}"
         ) from None
+    added_col = header.index("Date added") if "Date added" in header else len(header)
     instruments = []
     for row in rows:
         if len(row) <= max(symbol_col, name_col, sector_col):
@@ -118,11 +120,19 @@ def parse_sp500(html: str) -> list[Instrument]:
                     market=Market.US,
                     currency=CURRENCY,
                     sector=row[sector_col].strip(),
+                    added=_parse_day(row[added_col]) if added_col < len(row) else None,
                 )
             )
     if len(instruments) < 400:
         raise DataSourceError(f"S&P 500 listesi eksik geldi ({len(instruments)} hisse)")
     return instruments
+
+
+def _parse_day(text: str) -> date | None:
+    try:
+        return date.fromisoformat(text.strip()[:10])
+    except ValueError:
+        return None
 
 
 def download_page(url: str, timeout: float = 30.0) -> str:

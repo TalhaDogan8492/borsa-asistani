@@ -244,3 +244,31 @@ def test_sektor_siniri_backtestte():
         sectors={"A": "Banka", "B": "Banka", "C": "Enerji"},
     )
     assert sorted(t.symbol for t in result.trades) == ["A", "C"]
+
+
+def test_endekse_girmeden_alinmaz():
+    from datetime import date
+
+    from helpers import make_bars
+
+    from borsa_asistani.backtest.engine import BacktestConfig, run_backtest
+    from borsa_asistani.strategies import STRATEGIES
+
+    universe = {
+        "ESKI": make_bars(date(2024, 1, 1), date(2025, 6, 30), 100, 0.2),
+        "YENI": make_bars(date(2024, 1, 1), date(2025, 6, 30), 50, 0.5),
+    }
+    strategy = STRATEGIES["trend"](fast=10, slow=40, momentum=20)
+    config = BacktestConfig(start=date(2024, 6, 3))
+    free = run_backtest(strategy, universe, config)
+    assert {t.symbol for t in free.trades} == {"ESKI", "YENI"}
+
+    limited = run_backtest(
+        strategy,
+        universe,
+        config,
+        entry_dates={"YENI": date(2025, 3, 3), "ESKI": date(1990, 1, 1), "YOK": date(2025, 1, 1)},
+    )
+    assert limited.entry_limited == 1
+    yeni = [t for t in limited.trades if t.symbol == "YENI"]
+    assert yeni and min(t.entry_date for t in yeni) > date(2025, 3, 3)
