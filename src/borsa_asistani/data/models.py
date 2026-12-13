@@ -5,7 +5,7 @@ aynı biçimde verilir:
 
 | sütun  | tip            | açıklama                         |
 | ------ | -------------- | -------------------------------- |
-| date   | datetime64[ns] | işlem günü (saat bilgisi yok)    |
+| date   | datetime64[ns] | işlem günü (piyasanın yerel günü)|
 | open   | float64        | açılış                           |
 | high   | float64        | en yüksek                        |
 | low    | float64        | en düşük                         |
@@ -16,18 +16,13 @@ Satırlar tarihe göre sıralıdır ve her gün yalnızca bir kez bulunur.
 """
 
 from dataclasses import dataclass
-from enum import StrEnum
 
 import pandas as pd
 
+from borsa_asistani.core.markets import Market
+
 BAR_COLUMNS = ["date", "open", "high", "low", "close", "volume"]
 PRICE_COLUMNS = ["open", "high", "low", "close"]
-
-
-class Market(StrEnum):
-    BIST = "BIST"
-    #: Borsa endeksleri (XU100 gibi); kıyaslama için hisselerden ayrı tutulur
-    INDEX = "ENDEKS"
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +30,10 @@ class Instrument:
     symbol: str
     name: str
     market: Market
+    #: Fiyatların para birimi (TL, USD)
+    currency: str = ""
+    #: Kaynak listeyle birlikte veriyorsa sektör (ör. ABD'de GICS sektörü)
+    sector: str = ""
 
 
 class BarValidationError(ValueError):

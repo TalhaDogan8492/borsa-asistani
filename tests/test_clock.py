@@ -94,3 +94,54 @@ def test_son_kesin_gun(moment, expected):
 def test_islem_gunleri_ve_onceki_gun():
     assert len(clock.trading_days(date(2026, 1, 1), date(2026, 1, 9))) == 6  # 1 Ocak hariç
     assert clock.previous_trading_day(date(2026, 1, 2)) == date(2025, 12, 31)
+
+
+# --- ABD (NYSE) takvimi -------------------------------------------------------------
+
+
+def ny(*args) -> datetime:
+    return datetime(*args, tzinfo=clock.NYSE_TZ)
+
+
+@pytest.mark.parametrize(
+    ("day", "expected"),
+    [
+        (date(2026, 7, 3), False),  # Bağımsızlık Günü (4 Temmuz cumartesi, cuma tatil)
+        (date(2026, 11, 26), False),  # Şükran Günü
+        (date(2026, 4, 3), False),  # Kutsal Cuma
+        (date(2026, 4, 23), True),  # BIST'te tatil, ABD'de değil
+        (date(2026, 1, 1), False),
+    ],
+)
+def test_abd_tatilleri(day, expected):
+    assert clock.NYSE.is_trading_day(day) is expected
+
+
+def test_abd_yarim_gun_ve_seans():
+    assert clock.NYSE.session_close(date(2026, 11, 27)).hour == 13  # Şükran Günü ertesi
+    assert clock.NYSE.is_session_open(ny(2026, 12, 14, 9, 30))
+    assert not clock.NYSE.is_session_open(ny(2026, 12, 14, 9, 29))
+    # İstanbul saatiyle verilen an New York'a çevrilir: 17:30 İstanbul = 09:30 New York (kış)
+    assert clock.NYSE.is_session_open(ist(2026, 12, 14, 17, 30))
+
+
+@pytest.mark.parametrize(
+    ("moment", "expected"),
+    [
+        (ny(2026, 12, 14, 16, 30), date(2026, 12, 11)),  # pazartesi kapanış sonrası, kesin değil
+        (ny(2026, 12, 14, 17, 0), date(2026, 12, 14)),  # kesinleşti
+        (ist(2026, 12, 15, 8, 0), date(2026, 12, 14)),  # İstanbul sabahı = New York gecesi
+        (ny(2026, 11, 27, 14, 0), date(2026, 11, 27)),  # yarım gün erken kesinleşir
+        (ny(2026, 11, 26, 20, 0), date(2026, 11, 25)),  # tatil -> önceki gün
+    ],
+)
+def test_abd_son_kesin_gun(moment, expected):
+    assert clock.NYSE.last_completed_session(moment) == expected
+
+
+def test_takvimler_birbirinden_bagimsiz():
+    # 23 Nisan yalnızca BIST'te tatil; 3 Nisan (Kutsal Cuma) yalnızca ABD'de
+    assert len(clock.BIST.trading_days(date(2026, 4, 20), date(2026, 4, 24))) == 4
+    assert len(clock.NYSE.trading_days(date(2026, 4, 20), date(2026, 4, 24))) == 5
+    assert clock.NYSE.previous_trading_day(date(2026, 4, 6)) == date(2026, 4, 2)
+    assert clock.BIST.previous_trading_day(date(2026, 4, 6)) == date(2026, 4, 3)
