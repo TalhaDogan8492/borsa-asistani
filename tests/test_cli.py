@@ -384,3 +384,25 @@ def test_status_iki_piyasayi_gosterir():
     result = runner.invoke(app, ["status"])
     assert "Borsa İstanbul" in result.output and "ABD (NYSE/NASDAQ)" in result.output
     assert "America/New_York" in result.output
+
+
+def test_zamanlayici_isleri_piyasa_basina(monkeypatch):
+    from borsa_asistani.core import clock
+
+    calls = []
+    monkeypatch.setattr(clock.TradingCalendar, "is_trading_day", lambda self, day: True)
+    monkeypatch.setattr(cli, "run_cycle", lambda market=None, **_: calls.append(market) or [])
+    monkeypatch.setattr(cli, "notify_reports", lambda reports, silent=False: calls.append(silent))
+    monkeypatch.setattr(cli, "daily_backup", lambda: calls.append("yedek"))
+
+    cli.scheduled_job(Market.US)()
+    assert calls == []  # ABD verisi veya portföyü yok: atlanır
+    cli.scheduled_job(Market.BIST)()
+    assert calls == [Market.BIST, False, "yedek"]
+
+    calls.clear()
+    BarStore(get_settings().data_dir).write(
+        Market.US, "AAPL", make_bars(date(2025, 1, 2), date(2025, 1, 31), calendar=clock.NYSE)
+    )
+    cli.scheduled_job(Market.US)()
+    assert calls == [Market.US, True, "yedek"]  # gece gelen ABD raporu sessiz

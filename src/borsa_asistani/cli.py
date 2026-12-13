@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections import Counter
+from collections.abc import Callable
 from datetime import datetime, time
 from pathlib import Path
 from typing import Annotated
@@ -26,6 +27,7 @@ from borsa_asistani.portfolio.db import db_path, open_db
 from borsa_asistani.portfolio.manager import (
     PortfolioError,
     SessionReport,
+    active_markets,
     create_portfolio,
     equity_of,
     get_portfolio,
@@ -594,15 +596,6 @@ def _print_session(report: SessionReport) -> None:
         typer.echo(f"      yarın: {plans}")
 
 
-def active_markets(store: BarStore, db) -> list[Market]:
-    """Günlük döngünün işleyeceği piyasalar: BIST her zaman, ABD verisi veya portföyü varsa."""
-    markets = [Market.BIST]
-    for market in STOCK_MARKETS[1:]:
-        if store.symbols(market) or list_portfolios(db, market):
-            markets.append(market)
-    return markets
-
-
 def update_market(market: Market, store: BarStore) -> None:
     """Piyasanın hisselerini ve kıyaslamasını günceller (hatalar loglanır, döngü sürer)."""
     source = _source(market)
@@ -703,8 +696,11 @@ def _telegram(required: bool) -> tuple[str, int] | None:
     return creds
 
 
-def notify_reports(reports: list[SessionReport]) -> None:
-    """Telegram ayarlıysa günlük raporu ve bekleyen uyarıları gönder (hata döngüyü bozmaz)."""
+def notify_reports(reports: list[SessionReport], silent: bool = False) -> None:
+    """Telegram ayarlıysa günlük raporu ve bekleyen uyarıları gönder (hata döngüyü bozmaz).
+
+    `silent=True`: telefonda bildirim sesi çıkmaz (gece gelen ABD raporu için).
+    """
     from telegram.error import TelegramError
 
     from borsa_asistani.notify.telegram import deliver, run_with_sender
@@ -715,7 +711,9 @@ def notify_reports(reports: list[SessionReport]) -> None:
     token, chat_id = creds
     try:
         with _db() as db:
-            sent = run_with_sender(token, chat_id, lambda sender: deliver(sender, db, reports))
+            sent = run_with_sender(
+                token, chat_id, lambda sender: deliver(sender, db, reports, silent=silent)
+            )
     except TelegramError as exc:
         logging.getLogger("borsa_asistani").warning("Telegram'a gönderilemedi: %s", exc)
         typer.echo(f"Telegram'a gönderilemedi: {exc}", err=True)
@@ -793,42 +791,69 @@ def run(
         notify_reports(reports)
 
 
+def scheduled_job(market: Market) -> Callable[[], None]:
+    """Zamanlayıcının bir piyasa için her hafta içi çalıştırdığı iş."""
+    info = spec(market)
+
+    def job() -> None:
+        today = info.calendar.today()
+        if not info.calendar.is_trading_day(today):
+            typer.echo(f"{today}: {info.title} kapalı, atlandı.")
+            return
+        if market is not Market.BIST:
+            with _db() as db:
+                if market not in active_markets(_store(), db):
+                    typer.echo(f"{info.title}: veri veya portföy yok, atlandı.")
+                    return
+        try:
+            notify_reports(run_cycle(market=market), silent=market is not Market.BIST)
+            daily_backup()
+        except Exception as exc:  # zamanlayıcı tek bir hatada durmasın
+            logging.getLogger("borsa_asistani").exception("%s: günlük döngü başarısız", info.title)
+            _alert(f"{info.title}: günlük döngü başarısız: {type(exc).__name__}: {exc}")
+
+    return job
+
+
 @app.command()
 def scheduler(
     at: Annotated[
-        str, typer.Option(help="Her işlem günü çalışma saati (İstanbul, SS:DD)")
-    ] = "18:45",
+        str | None,
+        typer.Option(help="BIST çalışma saati (İstanbul, SS:DD; varsayılan BORSA_RUN_AT)"),
+    ] = None,
+    us_at: Annotated[
+        str | None,
+        typer.Option(help="ABD çalışma saati (New York, SS:DD; varsayılan BORSA_US_RUN_AT)"),
+    ] = None,
 ) -> None:
-    """Günlük döngüyü her işlem günü belirtilen saatte kendiliğinden çalıştır (Ctrl+C ile durur)."""
+    """Günlük döngüyü her piyasanın işlem günü kendi saatinde çalıştır (Ctrl+C ile durur).
+
+    ABD işi yalnızca ABD verisi veya portföyü varsa bir şey yapar.
+    """
     from apscheduler.schedulers.blocking import BlockingScheduler
     from apscheduler.triggers.cron import CronTrigger
 
+    from borsa_asistani.notify.telegram import schedule_text
     from borsa_asistani.ops.health import BEAT_INTERVAL, beat
 
-    moment = _parse_time(at)
-    data_dir = get_settings().data_dir
-
-    def job() -> None:
-        if not clock.is_trading_day(clock.today()):
-            typer.echo(f"{clock.today()}: borsa kapalı, atlandı.")
-            return
-        try:
-            notify_reports(run_cycle())
-            daily_backup()
-        except Exception as exc:  # zamanlayıcı tek bir hatada durmasın
-            logging.getLogger("borsa_asistani").exception("Günlük döngü başarısız")
-            _alert(f"Günlük döngü başarısız: {type(exc).__name__}: {exc}")
+    settings = get_settings()
+    moments = {
+        Market.BIST: _parse_time(at or settings.run_at),
+        Market.US: _parse_time(us_at or settings.us_run_at),
+    }
+    data_dir = settings.data_dir
 
     sched = BlockingScheduler(timezone=clock.BIST_TZ)
-    sched.add_job(
-        job,
-        CronTrigger(
-            day_of_week="mon-fri", hour=moment.hour, minute=moment.minute, timezone=clock.BIST_TZ
-        ),
-    )
+    for market, moment in moments.items():
+        tz = spec(market).calendar.tz
+        sched.add_job(
+            scheduled_job(market),
+            CronTrigger(day_of_week="mon-fri", hour=moment.hour, minute=moment.minute, timezone=tz),
+        )
     beat(data_dir)
     sched.add_job(beat, "interval", seconds=BEAT_INTERVAL.total_seconds(), args=[data_dir])
-    typer.echo(f"Zamanlayıcı başladı: hafta içi her gün {at} (İstanbul). Durdurmak için Ctrl+C.")
+    text = schedule_text(moments[Market.BIST], moments[Market.US])
+    typer.echo(f"Zamanlayıcı başladı. {text} Durdurmak için Ctrl+C.")
     try:
         sched.start()
     except (KeyboardInterrupt, SystemExit):
@@ -864,21 +889,31 @@ def notify_test() -> None:
 @app.command()
 def bot(
     at: Annotated[
-        str, typer.Option(help="Günlük döngü ve rapor saati (İstanbul, SS:DD)")
-    ] = "18:45",
+        str | None,
+        typer.Option(help="BIST günlük döngü saati (İstanbul, SS:DD; varsayılan BORSA_RUN_AT)"),
+    ] = None,
+    us_at: Annotated[
+        str | None,
+        typer.Option(help="ABD günlük döngü saati (New York, SS:DD; varsayılan BORSA_US_RUN_AT)"),
+    ] = None,
     no_schedule: Annotated[
         bool, typer.Option("--no-schedule", help="Yalnızca komutları dinle, günlük döngüyü kurma")
     ] = False,
 ) -> None:
-    """Telegram botunu başlat: komutları dinler ve her işlem günü raporu gönderir (Ctrl+C)."""
-    from borsa_asistani.notify.telegram import BotServices, build_application
+    """Telegram botunu başlat: komutları dinler ve her işlem günü raporu gönderir (Ctrl+C).
 
+    ABD raporu (veri veya portföy varsa) New York saatiyle gelir; Türkiye'de gece
+    olduğu için sessiz gönderilir.
+    """
+    from borsa_asistani.notify.telegram import BotServices, build_application, schedule_text
+
+    settings = get_settings()
     token, chat_id = _telegram(required=True)
-    moment = None if no_schedule else _parse_time(at)
-    services = BotServices(open_db=_db, store=_store(), settings=get_settings(), cycle=run_cycle)
-    application = build_application(token, chat_id, services, at=moment)
-    schedule = "günlük döngü kapalı" if moment is None else f"günlük döngü hafta içi {at}"
-    typer.echo(f"Bot başladı ({schedule}). Durdurmak için Ctrl+C.")
+    moment = None if no_schedule else _parse_time(at or settings.run_at)
+    us_moment = None if no_schedule else _parse_time(us_at or settings.us_run_at)
+    services = BotServices(open_db=_db, store=_store(), settings=settings, cycle=run_cycle)
+    application = build_application(token, chat_id, services, at=moment, us_at=us_moment)
+    typer.echo(f"Bot başladı. {schedule_text(moment, us_moment)} Durdurmak için Ctrl+C.")
     application.run_polling(drop_pending_updates=True)
     typer.echo("Bot durdu.")
 

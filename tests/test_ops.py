@@ -51,15 +51,29 @@ def test_kalp_atisi(tmp_path):
 def test_geciken_portfoyler():
     # Çarşamba 10 Aralık 2025, 21:00 İstanbul: Salı işlenmiş olmalı, Çarşamba için henüz erken
     evening = datetime(2025, 12, 10, 21, 0, tzinfo=clock.BIST_TZ)
-    assert health.lagging_sessions([date(2025, 12, 9)], evening) == 0
-    assert health.lagging_sessions([date(2025, 12, 8), None, date(2025, 12, 9)], evening) == 1
+
+    def bist(*days):
+        return [("BIST", day) for day in days]
+
+    assert health.lagging_sessions(bist(date(2025, 12, 9)), evening) == 0
+    assert health.lagging_sessions(bist(date(2025, 12, 8), None, date(2025, 12, 9)), evening) == 1
     # Ertesi gün 01:00: Çarşamba artık işlenmiş olmalı
     night = datetime(2025, 12, 11, 1, 0, tzinfo=clock.BIST_TZ)
-    assert health.lagging_sessions([date(2025, 12, 9)], night) == 1
-    assert health.lagging_sessions([date(2025, 12, 10)], night) == 0
+    assert health.lagging_sessions(bist(date(2025, 12, 9)), night) == 1
+    assert health.lagging_sessions(bist(date(2025, 12, 10)), night) == 0
     # Cumartesi: Cuma yeterli
     saturday = datetime(2025, 12, 13, 12, 0, tzinfo=clock.BIST_TZ)
-    assert health.lagging_sessions([date(2025, 12, 12)], saturday) == 0
+    assert health.lagging_sessions(bist(date(2025, 12, 12)), saturday) == 0
+
+
+def test_abd_portfoyu_kendi_takvimiyle_denetlenir():
+    # 01:00 İstanbul = Çarşamba 17:00 New York: ABD'de Çarşamba henüz beklenmez (6 sa pay)
+    night = datetime(2025, 12, 11, 1, 0, tzinfo=clock.BIST_TZ)
+    assert health.lagging_sessions([("ABD", date(2025, 12, 9))], night) == 0
+    # 08:00 İstanbul = Perşembe 00:00 New York: Çarşamba artık işlenmiş olmalı
+    morning = datetime(2025, 12, 11, 8, 0, tzinfo=clock.BIST_TZ)
+    assert health.lagging_sessions([("ABD", date(2025, 12, 9))], morning) == 1
+    assert health.lagging_sessions([("ABD", date(2025, 12, 10))], morning) == 0
 
 
 @pytest.fixture

@@ -64,14 +64,17 @@
       line.setData(s.points);
       items.push([s.name, color]);
     });
-    if (data.benchmark && data.benchmark.points.length) {
+    // Kıyaslamalar (piyasa başına bir endeks): ilki kendi renginde, sonrakiler noktalı
+    (data.benchmarks || []).forEach((b, i) => {
+      if (!b.points.length) return;
+      const color = i === 0 ? colors.bench : colors.text;
       const bench = chart.addSeries(LC.LineSeries, {
-        color: colors.bench, lineWidth: 2, lineStyle: LC.LineStyle.Dashed,
-        priceFormat, priceLineVisible: false, title: data.benchmark.name,
+        color, lineWidth: 2, lineStyle: i === 0 ? LC.LineStyle.Dashed : LC.LineStyle.Dotted,
+        priceFormat, priceLineVisible: false, title: b.name,
       });
-      bench.setData(data.benchmark.points);
-      items.push([data.benchmark.name, colors.bench]);
-    }
+      bench.setData(b.points);
+      items.push([b.name, color]);
+    });
     legend(id, items);
     chart.timeScale().fitContent();
   }

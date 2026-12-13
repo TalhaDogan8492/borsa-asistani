@@ -2,11 +2,16 @@
 {% block title %}Hisseler{% endblock %}
 {% block content %}
 <h1>Hisseler</h1>
+<nav class="tabs" aria-label="Piyasa">
+  {% for tab, has_data in tabs %}
+  <a href="/hisseler?piyasa={{ tab.market.value | urlencode }}"{% if tab.market == market.market %} aria-current="page"{% endif %}>{{ tab.title }}{% if not has_data %} <span class="muted small">(veri yok)</span>{% endif %}</a>
+  {% endfor %}
+</nav>
 {% if rows %}
 <div class="toolbar">
   <label class="sr-only" for="ara">Hisse ara</label>
   <input id="ara" type="search" placeholder="Hisse kodu veya sektör…" data-filter="hisse-tablosu" autocomplete="off">
-  <span class="muted small">{{ rows | length }} hisse · son gün {{ rows[0].day | day }}</span>
+  <span class="muted small">{{ rows | length }} hisse · fiyatlar {{ market.currency }} · son gün {{ rows[0].day | day }}</span>
 </div>
 <section class="card">
   <div class="scroll tall">
@@ -15,7 +20,7 @@
     <tbody>
     {% for r in rows %}
     <tr>
-      <td><a href="/hisse/{{ r.symbol }}">{{ r.symbol }}</a></td>
+      <td><a href="{{ r.url }}">{{ r.symbol }}</a></td>
       <td class="muted">{{ r.sector or "—" }}</td>
       <td class="num">{{ r.close | num(2) }}</td>
       <td class="num {{ r.change | tone }}" data-value="{{ r.change if r.change is not none else '' }}">{{ r.change | spct }}</td>
@@ -28,8 +33,8 @@
 </section>
 {% else %}
 <div class="card empty">
-  <h2>Fiyat verisi yok</h2>
-  <pre>uv run borsa data update</pre>
+  <h2>{{ market.title }} için fiyat verisi yok</h2>
+  <pre>uv run borsa data update --market {{ market.market.value }}</pre>
 </div>
 {% endif %}
 {% endblock %}

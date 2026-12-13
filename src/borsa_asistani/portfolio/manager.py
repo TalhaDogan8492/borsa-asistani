@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from borsa_asistani.analysis.indicators import atr as atr_indicator
 from borsa_asistani.core.clock import TradingCalendar
 from borsa_asistani.core.logger import get_logger
-from borsa_asistani.core.markets import Market, spec
+from borsa_asistani.core.markets import STOCK_MARKETS, Market, spec
 from borsa_asistani.portfolio.db import (
     Event,
     Order,
@@ -146,6 +146,15 @@ def list_portfolios(db: Session, market: Market | None = None) -> list[Portfolio
     if market is not None:
         query = query.where(Portfolio.market == Market(market).value)
     return list(db.scalars(query))
+
+
+def active_markets(store: BarStore, db: Session) -> list[Market]:
+    """Günlük döngünün işleyeceği piyasalar: BIST her zaman, diğerleri verisi/portföyü varsa."""
+    markets = [Market.BIST]
+    for market in STOCK_MARKETS[1:]:
+        if store.symbols(market) or list_portfolios(db, market):
+            markets.append(market)
+    return markets
 
 
 def equity_of(portfolio: Portfolio) -> float:

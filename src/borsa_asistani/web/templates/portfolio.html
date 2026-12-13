@@ -5,27 +5,27 @@
 {% block content %}
 {% set p, s = portfolio, stats %}
 <p class="crumb"><a href="/">Özet</a> /</p>
-<h1>{{ p.name }} <span class="badge">{{ p.strategy }}</span></h1>
+<h1>{{ p.name }} <span class="badge">{{ p.market_spec.title }} · {{ p.strategy }}</span></h1>
 <p class="muted small">
-  {{ p.initial_cash | num }} TL ile başladı · {{ s.first | day }} – {{ s.last | day }} ({{ s.sessions }} işlem günü)
+  {{ p.initial_cash | num }} {{ p.currency }} ile başladı · {{ s.first | day }} – {{ s.last | day }} ({{ s.sessions }} işlem günü)
   · en fazla {{ p.risk.max_positions }} pozisyon
   · stop {{ (p.risk.stop_atr ~ " ATR") if p.risk.stop_atr else "yok" }}
   · sektör sınırı {{ p.risk.max_per_sector or "yok" }}
 </p>
 
 <div class="tiles">
-  {{ tile("Değer", s.equity | num ~ " TL", "nakit " ~ (s.cash | num) ~ " TL") }}
+  {{ tile("Değer", s.equity | num ~ " " ~ p.currency, "nakit " ~ (s.cash | num) ~ " " ~ p.currency) }}
   {{ tile("Toplam getiri", s.total_return | spct,
-          ("XU100 " ~ (s.benchmark_return | spct)) if s.benchmark_return is not none else "", s.total_return | tone) }}
+          (benchmark ~ " " ~ (s.benchmark_return | spct)) if s.benchmark_return is not none else "", s.total_return | tone) }}
   {{ tile("Günlük", s.day_change | spct, "", s.day_change | tone) }}
   {{ tile("En büyük düşüş", s.max_drawdown | pct, "", "neg" if s.max_drawdown < 0 else "") }}
   {{ tile("Kapanan işlem", s.trades,
           ("kazanan " ~ (s.win_rate | pct(0))) if s.win_rate is not none else "") }}
-  {{ tile("Gerçekleşen kâr/zarar", s.realized_pnl | num ~ " TL", "", s.realized_pnl | tone) }}
+  {{ tile("Gerçekleşen kâr/zarar", s.realized_pnl | num ~ " " ~ p.currency, "", s.realized_pnl | tone) }}
 </div>
 
 <section class="card">
-  <h2 class="card-title">Portföy değeri ve XU100</h2>
+  <h2 class="card-title">Portföy değeri ve {{ benchmark }}</h2>
   <p class="muted small">Endeks, portföyün ilk günündeki değere eşitlenmiştir.</p>
   {{ chart_box("portfoy-grafik", chart) }}
 </section>
@@ -35,13 +35,13 @@
   {% if positions %}
   <div class="scroll-x">
   <table>
-    <thead><tr><th>Hisse</th><th>Sektör</th><th class="num">Lot</th><th>Alış günü</th>
+    <thead><tr><th>Hisse</th><th>Sektör</th><th class="num">{{ p.market_spec.unit | capitalize }}</th><th>Alış günü</th>
       <th class="num">Alış</th><th class="num">Son</th><th class="num">Değişim</th>
       <th class="num">Değer</th><th class="num">Ağırlık</th><th class="num">Stop</th></tr></thead>
     <tbody>
     {% for r in positions %}
     <tr>
-      <td><a href="/hisse/{{ r.symbol }}">{{ r.symbol }}</a></td>
+      <td><a href="{{ stock_url(r.symbol, p.market) }}">{{ r.symbol }}</a></td>
       <td class="muted">{{ r.sector or "—" }}</td>
       <td class="num">{{ r.shares | num }}</td>
       <td>{{ r.entry_date | day }}</td>
@@ -67,9 +67,9 @@
       <thead><tr><th>Emir</th><th>Hisse</th><th>Plan</th><th class="num">Tutar</th></tr></thead>
       <tbody>
       {% for order in pending %}
-      <tr><td>{{ side(order) }}</td><td><a href="/hisse/{{ order.symbol }}">{{ order.symbol }}</a></td>
+      <tr><td>{{ side(order) }}</td><td><a href="{{ stock_url(order.symbol, p.market) }}">{{ order.symbol }}</a></td>
         <td>{{ order.plan_date | day }}</td>
-        <td class="num">{{ (order.budget | num ~ " TL") if order.budget else "tümü" }}</td></tr>
+        <td class="num">{{ (order.budget | num ~ " " ~ p.currency) if order.budget else "tümü" }}</td></tr>
       {% endfor %}
       </tbody>
     </table>
@@ -93,13 +93,13 @@
   {% if trades %}
   <div class="scroll">
   <table>
-    <thead><tr><th>Hisse</th><th>Alış</th><th>Satış</th><th class="num">Lot</th>
+    <thead><tr><th>Hisse</th><th>Alış</th><th>Satış</th><th class="num">{{ p.market_spec.unit | capitalize }}</th>
       <th class="num">Alış fiyatı</th><th class="num">Satış fiyatı</th>
       <th class="num">Kâr/zarar</th><th class="num">Getiri</th><th>Neden</th></tr></thead>
     <tbody>
     {% for t in trades %}
     <tr>
-      <td><a href="/hisse/{{ t.symbol }}">{{ t.symbol }}</a></td>
+      <td><a href="{{ stock_url(t.symbol, p.market) }}">{{ t.symbol }}</a></td>
       <td>{{ t.entry_date | day }}</td><td>{{ t.exit_date | day }}</td>
       <td class="num">{{ t.shares | num }}</td>
       <td class="num">{{ t.entry_price | num(2) }}</td><td class="num">{{ t.exit_price | num(2) }}</td>

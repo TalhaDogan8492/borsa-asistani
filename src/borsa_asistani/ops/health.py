@@ -73,13 +73,27 @@ def heartbeat_problem(
     return None
 
 
-def lagging_sessions(last_sessions: Iterable[date | None], now: datetime | None = None) -> int:
-    """Son kesinleşmiş günü (pay süresiyle) henüz işlememiş portföy sayısı."""
-    from borsa_asistani.core import clock  # tatil takvimi; sağlık komutunda gerekmez
+def lagging_sessions(
+    last_sessions: Iterable[tuple[str, date | None]], now: datetime | None = None
+) -> int:
+    """Kendi piyasasının son kesinleşmiş gününü (pay süresiyle) işlememiş portföy sayısı.
 
-    moment = clock.now() if now is None else clock.to_istanbul(now)
-    expected = clock.last_completed_session(moment - LAG_GRACE)
-    return sum(1 for day in last_sessions if day is not None and day < expected)
+    `last_sessions`: (piyasa, son işlenen gün) çiftleri.
+    """
+    # tatil takvimleri; Docker sağlık komutunda gerekmez, burada yüklenir
+    from borsa_asistani.core.markets import spec
+
+    moment = datetime.now(UTC) if now is None else now
+    expected: dict[str, date] = {}
+    lagging = 0
+    for market, day in last_sessions:
+        if day is None:
+            continue
+        if market not in expected:
+            calendar = spec(market or "BIST").calendar
+            expected[market] = calendar.last_completed_session(moment - LAG_GRACE)
+        lagging += day < expected[market]
+    return lagging
 
 
 def web_problem(url: str = WEB_URL, timeout: float = 5.0) -> str | None:

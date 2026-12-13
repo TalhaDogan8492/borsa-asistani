@@ -18,14 +18,14 @@ uv run borsa run</pre>
   <a class="card portfolio-card" href="/portfoy/{{ p.name | urlencode }}">
     <div class="card-head">
       <span class="card-title">{{ p.name }}</span>
-      <span class="badge">{{ p.strategy }}</span>
+      <span class="badge">{{ p.market_spec.title }} · {{ p.strategy }}</span>
     </div>
-    <div class="big">{{ s.equity | num }} TL</div>
+    <div class="big">{{ s.equity | num }} {{ p.currency }}</div>
     <div class="row-stats">
       <span>Günlük <b class="{{ s.day_change | tone }}">{{ s.day_change | spct }}</b></span>
       <span>Toplam <b class="{{ s.total_return | tone }}">{{ s.total_return | spct }}</b></span>
       {% if s.benchmark_return is not none %}
-      <span>XU100 <b class="{{ s.benchmark_return | tone }}">{{ s.benchmark_return | spct }}</b></span>
+      <span>{{ card.benchmark }} <b class="{{ s.benchmark_return | tone }}">{{ s.benchmark_return | spct }}</b></span>
       {% endif %}
     </div>
     <div class="muted small">{{ p.positions | length }} pozisyon · son gün {{ p.last_session | day }}</div>
@@ -35,7 +35,7 @@ uv run borsa run</pre>
 
 <section class="card">
   <h2 class="card-title">Getiri: portföyler ve endeks</h2>
-  <p class="muted small">Her portföyün başlangıcından bu yana yüzde getirisi; endeks en eski portföyün ilk gününden itibaren.</p>
+  <p class="muted small">Her portföyün başlangıcından bu yana yüzde getirisi; her piyasanın endeksi o piyasadaki en eski portföyün ilk gününden itibaren.</p>
   {{ chart_box("ozet-grafik", chart) }}
 </section>
 
@@ -46,11 +46,11 @@ uv run borsa run</pre>
     <table>
       <thead><tr><th>Portföy</th><th>Emir</th><th>Hisse</th><th class="num">Tutar</th></tr></thead>
       <tbody>
-      {% for name, order in pending %}
+      {% for p, order in pending %}
       <tr>
-        <td>{{ name }}</td><td>{{ side(order) }}</td>
-        <td><a href="/hisse/{{ order.symbol }}">{{ order.symbol }}</a></td>
-        <td class="num">{{ (order.budget | num ~ " TL") if order.budget else "tümü" }}</td>
+        <td>{{ p.name }}</td><td>{{ side(order) }}</td>
+        <td><a href="{{ stock_url(order.symbol, p.market) }}">{{ order.symbol }}</a></td>
+        <td class="num">{{ (order.budget | num ~ " " ~ p.currency) if order.budget else "tümü" }}</td>
       </tr>
       {% endfor %}
       </tbody>

@@ -11,6 +11,7 @@ from pydantic import SecretStr
 from typer.testing import CliRunner
 
 from borsa_asistani.cli import app as cli_app
+from borsa_asistani.core import clock
 from borsa_asistani.core.config import Settings, get_settings
 from borsa_asistani.data.models import Market
 from borsa_asistani.portfolio.db import Event, open_db
@@ -197,7 +198,9 @@ def test_ozet(client):
     assert chart["kind"] == "returns"
     assert chart["series"][0]["name"] == "trend"
     assert chart["series"][0]["points"][0] == {"time": "2025-03-03", "value": 0.0}
-    assert chart["benchmark"]["points"][0]["value"] == 0.0
+    assert [b["name"] for b in chart["benchmarks"]] == ["XU100"]
+    assert chart["benchmarks"][0]["points"][0]["value"] == 0.0
+    assert "100.000 TL" not in html and " TL</div>" in html
 
 
 def test_portfoy_sayfasi(client):
@@ -207,7 +210,9 @@ def test_portfoy_sayfasi(client):
     assert "stop 2.0 ATR" in html
     chart = _chart(html, "portfoy-grafik")
     assert chart["series"][0]["points"][0]["value"] == 100_000
-    assert chart["benchmark"]["points"][0]["value"] == 100_000
+    assert chart["benchmarks"][0]["name"] == "XU100"
+    assert chart["benchmarks"][0]["points"][0]["value"] == 100_000
+    assert "Portföy değeri ve XU100" in html and "Borsa İstanbul" in html
     response = client.get("/portfoy/yok")
     assert response.status_code == 404 and "adında portföy yok" in response.text
 
@@ -282,9 +287,59 @@ def test_bos_depo_ve_portfoysuz(tmp_path):
     client = TestClient(create_app(settings), follow_redirects=False)
     login(client)
     assert "Henüz portföy yok" in client.get("/").text
-    assert "Fiyat verisi yok" in client.get("/hisseler").text
+    assert "Borsa İstanbul için fiyat verisi yok" in client.get("/hisseler").text
+    html = client.get("/hisseler", params={"piyasa": "abd"}).text
+    assert "borsa data update --market ABD" in html
+    assert client.get("/hisseler", params={"piyasa": "kripto"}).status_code == 404
     assert "Henüz rapor yok" in client.get("/backtest").text
     assert "uyan emir yok" in client.get("/sinyaller").text
+
+
+def test_abd_portfoyu_ve_hisseleri(settings):
+    """ABD portföyü kendi para birimi, kıyaslaması ve hisse adresleriyle gösterilir."""
+    start, end = date(2024, 1, 2), date(2025, 12, 31)
+    store = BarStore(settings.data_dir)
+    for i, symbol in enumerate(["AAPL", "BRK-B"]):
+        store.write(Market.US, symbol, wave_bars(start, end, 150 + 30 * i, 55, i, clock.NYSE))
+    store.write(Market.INDEX, "SPY", make_bars(start, end, 450, 0.5, clock.NYSE))
+    save_instruments(settings.data_dir, {"AAPL": {"sector": "Teknoloji"}}, Market.US)
+    with open_db(settings.data_dir / "portfoy.sqlite")() as db:
+        portfolio = create_portfolio(
+            db,
+            "abd",
+            "trend",
+            10_000,
+            RiskConfig(max_positions=2),
+            0.001,
+            0.0005,
+            strategy_params={"fast": 10, "slow": 40, "momentum": 20},
+            market=Market.US,
+        )
+        run_portfolio(db, portfolio, store, date(2025, 3, 3))
+        run_portfolio(db, portfolio, store, date(2025, 12, 31))
+        assert portfolio.trades or portfolio.positions
+        db.commit()
+
+    client = TestClient(create_app(settings), follow_redirects=False)
+    login(client)
+    html = client.get("/").text
+    chart = _chart(html, "ozet-grafik")
+    assert sorted(b["name"] for b in chart["benchmarks"]) == ["SPY", "XU100"]
+    assert " USD</div>" in html and "SPY <b" in html
+
+    html = client.get("/portfoy/abd").text
+    assert "Portföy değeri ve SPY" in html and "10.000 USD ile başladı" in html
+    assert "/hisse/AAPL?piyasa=ABD" in html or "/hisse/BRK-B?piyasa=ABD" in html
+    assert _chart(html, "portfoy-grafik")["benchmarks"][0]["name"] == "SPY"
+
+    html = client.get("/hisseler", params={"piyasa": "ABD"}).text
+    assert "/hisse/BRK-B?piyasa=ABD" in html and "Teknoloji" in html and "THYAO" not in html
+    html = client.get("/hisse/BRK-B", params={"piyasa": "ABD"}).text
+    assert "USD" in html and "ABD (NYSE/NASDAQ)" in html and "abd" in html
+    response = client.get("/hisse/aapl", params={"piyasa": "ABD"})
+    assert response.headers["location"] == "/hisse/AAPL?piyasa=ABD"
+    # Piyasa belirtilmezse veri bulunan piyasa seçilir
+    assert "Teknoloji" in client.get("/hisse/AAPL").text
 
 
 # --- CLI --------------------------------------------------------------------------------
