@@ -1,37 +1,79 @@
 """Hisse bilgileri (ad, sektör) deposu.
 
-Sektör bilgisi sık değişmez; `borsa data sectors` ile ara sıra güncellenir ve
-`<data_dir>/instruments.json` dosyasında tutulur.
+Bilgiler `<data_dir>/instruments.json` dosyasında piyasa başına tutulur:
+
+    {"BIST": {"THYAO": {"sector": "..."}}, "ABD": {"AAPL": {"name": "...", "sector": "..."}}}
+
+BIST sektörleri `borsa data sectors` ile ara sıra güncellenir; ABD'de ad ve
+sektör hisse listesiyle birlikte gelir. Eski sürümlerin piyasasız (düz) dosyası
+BIST bilgisi olarak okunur ve ilk kayıtta yeni biçime geçer.
 """
 
 import json
 import os
+from collections.abc import Iterable
 from pathlib import Path
+
+from borsa_asistani.data.models import Instrument, Market
+
+Info = dict[str, str]
 
 
 def _path(data_dir: Path) -> Path:
     return Path(data_dir) / "instruments.json"
 
 
-def load_instruments(data_dir: Path) -> dict[str, dict[str, str]]:
-    """Hisse kodu -> {"name": ..., "sector": ...}. Dosya yoksa boş."""
+def _load_all(data_dir: Path) -> dict[str, dict[str, Info]]:
     file = _path(data_dir)
     if not file.exists():
         return {}
-    return json.loads(file.read_text(encoding="utf-8"))
+    data = json.loads(file.read_text(encoding="utf-8"))
+    markets = {m.value for m in Market}
+    if data and not set(data) <= markets:
+        return {Market.BIST.value: data}  # eski biçim: yalnızca BIST
+    return data
 
 
-def load_sectors(data_dir: Path) -> dict[str, str]:
+def load_instruments(data_dir: Path, market: Market = Market.BIST) -> dict[str, Info]:
+    """Hisse kodu -> {"name": ..., "sector": ...}. Kayıt yoksa boş."""
+    return dict(_load_all(data_dir).get(str(market), {}))
+
+
+def load_sectors(data_dir: Path, market: Market = Market.BIST) -> dict[str, str]:
     """Hisse kodu -> sektör (sektörü bilinenler)."""
     return {
-        s: info["sector"] for s, info in load_instruments(data_dir).items() if info.get("sector")
+        s: info["sector"]
+        for s, info in load_instruments(data_dir, market).items()
+        if info.get("sector")
     }
 
 
-def save_instruments(data_dir: Path, instruments: dict[str, dict[str, str]]) -> Path:
+def save_instruments(
+    data_dir: Path, instruments: dict[str, Info], market: Market = Market.BIST
+) -> Path:
+    """Bir piyasanın bilgilerini kaydeder (diğer piyasalarınkine dokunmaz)."""
+    data = _load_all(data_dir)
+    data[str(market)] = instruments
     file = _path(data_dir)
     file.parent.mkdir(parents=True, exist_ok=True)
     tmp = file.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(instruments, ensure_ascii=False, indent=2, sort_keys=True), "utf-8")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), "utf-8")
     os.replace(tmp, file)
     return file
+
+
+def merge_instruments(data_dir: Path, items: Iterable[Instrument], market: Market) -> int:
+    """Kaynağın verdiği ad ve sektörleri kayda işler; değişen hisse sayısını döndürür."""
+    instruments = load_instruments(data_dir, market)
+    changed = 0
+    for item in items:
+        info = instruments.setdefault(item.symbol, {})
+        before = dict(info)
+        if item.name:
+            info["name"] = item.name
+        if item.sector:
+            info["sector"] = item.sector
+        changed += info != before
+    if changed:
+        save_instruments(data_dir, instruments, market)
+    return changed

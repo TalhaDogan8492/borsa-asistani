@@ -1,7 +1,7 @@
 [project]
 name = "borsa-asistani"
 version = "0.1.0"
-description = "BIST üzerinde sanal cüzdanla çalışan kişisel borsa asistanı"
+description = "BIST ve ABD hisseleri üzerinde sanal cüzdanla çalışan kişisel borsa asistanı"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -26,6 +26,7 @@ dependencies = [
     "typer>=0.29.3",
     "tzdata>=2026.6",
     "uvicorn>=0.32",
+    "yfinance>=1.8.0,<2",
 ]
 
 [project.scripts]

@@ -17,8 +17,9 @@ import pandas as pd
 
 from borsa_asistani.core import clock
 
-#: BIST'te günlük fiyat limiti ±%10'dur. Ardışık iki gün arasında bundan çok daha
-#: büyük bir fark, işlem durdurması sonrası boşluk ya da düzeltilmemiş bölünme olabilir.
+#: BIST'te günlük fiyat limiti ±%10'dur (ABD'de limit yok). Ardışık iki gün arasında
+#: bundan büyük bir fark, işlem durdurması sonrası boşluk, düzeltilmemiş bölünme ya da
+#: (ABD'de) bilanço gibi gerçek bir haber olabilir.
 JUMP_THRESHOLD = 0.20
 #: Kapanışın bu kadar işlem günü üst üste aynı kalması şüphelidir
 FLAT_DAYS = 5
@@ -41,13 +42,18 @@ def _dates(series: pd.Series) -> tuple[date, ...]:
     return tuple(timestamp.date() for timestamp in series)
 
 
-def check_bars(bars: pd.DataFrame, expected_last: date | None = None) -> list[Issue]:
+def check_bars(
+    bars: pd.DataFrame,
+    expected_last: date | None = None,
+    calendar: clock.TradingCalendar = clock.BIST,
+) -> list[Issue]:
     """Standart biçimdeki fiyat tablosunu denetler, bulunan sorunları döndürür.
 
     Args:
         bars: `validate_bars`'tan geçmiş fiyat tablosu.
         expected_last: Verinin ulaşması gereken son gün (genellikle
-            `clock.last_completed_session()`); verilirse güncellik de denetlenir.
+            `calendar.last_completed_session()`); verilirse güncellik de denetlenir.
+        calendar: Hissenin piyasasının takvimi (eksik gün ve tatil denetimi için).
     """
     if bars.empty:
         return [Issue("bos", Severity.ERROR, "Kayıtlı veri yok")]
@@ -57,7 +63,7 @@ def check_bars(bars: pd.DataFrame, expected_last: date | None = None) -> list[Is
     first, last = dates.iloc[0].date(), dates.iloc[-1].date()
     present = set(_dates(dates))
 
-    missing = [day for day in clock.trading_days(first, last) if day not in present]
+    missing = [day for day in calendar.trading_days(first, last) if day not in present]
     if missing:
         issues.append(
             Issue(
@@ -68,7 +74,7 @@ def check_bars(bars: pd.DataFrame, expected_last: date | None = None) -> list[Is
             )
         )
 
-    closed = [day for day in sorted(present) if not clock.is_trading_day(day)]
+    closed = [day for day in sorted(present) if not calendar.is_trading_day(day)]
     if closed:
         issues.append(
             Issue(
@@ -118,7 +124,7 @@ def check_bars(bars: pd.DataFrame, expected_last: date | None = None) -> list[Is
         )
 
     if expected_last is not None and last < expected_last:
-        behind = len(clock.trading_days(last, expected_last)) - 1
+        behind = len(calendar.trading_days(last, expected_last)) - 1
         issues.append(
             Issue(
                 "guncel_degil",

@@ -16,7 +16,8 @@ from borsa_asistani.backtest.report import num, pct, write_report
 from borsa_asistani.core import clock
 from borsa_asistani.core.config import get_settings
 from borsa_asistani.core.logger import configure_logging
-from borsa_asistani.data.base import DataSourceError
+from borsa_asistani.core.markets import parse_market, spec
+from borsa_asistani.data.base import DataSource, DataSourceError
 from borsa_asistani.data.bist import BistSource
 from borsa_asistani.data.models import Market
 from borsa_asistani.data.quality import Severity, check_bars
@@ -32,7 +33,12 @@ from borsa_asistani.portfolio.manager import (
     run_portfolio,
 )
 from borsa_asistani.storage.bars import BarStore
-from borsa_asistani.storage.instruments import load_instruments, load_sectors, save_instruments
+from borsa_asistani.storage.instruments import (
+    load_instruments,
+    load_sectors,
+    merge_instruments,
+    save_instruments,
+)
 from borsa_asistani.strategies import STRATEGIES, get_strategy
 from borsa_asistani.trading.risk import RiskConfig
 
@@ -101,11 +107,38 @@ def _store() -> BarStore:
     return BarStore(get_settings().data_dir)
 
 
-def _source(market: Market = Market.BIST) -> BistSource:
+def _parse_market_option(value: str | Market) -> Market:
+    try:
+        return value if isinstance(value, Market) else parse_market(value)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+MarketOption = Annotated[
+    str,
+    typer.Option("--market", "-m", help="Piyasa: BIST veya ABD", callback=_parse_market_option),
+]
+
+
+def _source(market: Market = Market.BIST, *, benchmark: bool = False) -> DataSource:
+    """Piyasanın veri kaynağı; `benchmark=True` ise kıyaslama serisi için (ENDEKS klasörü)."""
     settings = get_settings()
+    config = settings.market_config(market)
+    stored_as = Market.INDEX if benchmark else market
+    if market is Market.US:
+        from borsa_asistani.data.us import UsSource
+
+        return UsSource(
+            universe=config.universe, min_interval=settings.request_interval, market=stored_as
+        )
     return BistSource(
-        universe=settings.bist_universe, min_interval=settings.request_interval, market=market
+        universe=config.universe, min_interval=settings.request_interval, market=stored_as
     )
+
+
+def _update_benchmark(market: Market, store: BarStore, full: bool = False) -> UpdateResult:
+    name = get_settings().market_config(market).benchmark
+    return update_symbol(_source(market, benchmark=True), store, name, full=full)
 
 
 def _print_result(result: UpdateResult) -> None:
@@ -128,29 +161,32 @@ def data_update(
     full: Annotated[
         bool, typer.Option("--full", help="Kayıtlı veriyi yok sayıp tüm geçmişi indir.")
     ] = False,
+    market: MarketOption = "BIST",
 ) -> None:
     """Fiyatları indir; kayıtlı hisselerde kaldığı yerden devam et."""
-    source = _source()
+    source = _source(market)
     if symbols:
         targets = sorted({symbol.upper() for symbol in symbols})
     else:
         try:
-            targets = [instrument.symbol for instrument in source.list_instruments()]
+            instruments = source.list_instruments()
         except DataSourceError as exc:
             typer.echo(f"Hisse listesi alınamadı: {exc}", err=True)
             raise typer.Exit(1) from exc
+        targets = [instrument.symbol for instrument in instruments]
+        merge_instruments(get_settings().data_dir, instruments, market)
 
-    typer.echo(f"{len(targets)} hisse güncelleniyor (kaynak: {source.name})...")
+    title = spec(market).title
+    typer.echo(f"{title}: {len(targets)} hisse güncelleniyor (kaynak: {source.name})...")
     results = update_many(source, _store(), targets, full=full, on_result=_print_result)
 
     failed = [r.symbol for r in results if r.status is UpdateStatus.FAILED]
     added = sum(r.added for r in results if r.status is not UpdateStatus.FAILED)
     typer.echo(f"Bitti: {len(results) - len(failed)} başarılı, {len(failed)} hatalı, +{added} gün.")
 
-    benchmark = get_settings().benchmark
-    if benchmark:
-        typer.echo("Kıyaslama endeksi:")
-        _print_result(update_symbol(_source(Market.INDEX), _store(), benchmark, full=full))
+    if get_settings().market_config(market).benchmark:
+        typer.echo("Kıyaslama:")
+        _print_result(_update_benchmark(market, _store(), full=full))
 
     if failed:
         typer.echo(f"Hatalı: {' '.join(failed)}", err=True)
@@ -159,15 +195,15 @@ def data_update(
 
 
 @data_app.command("status")
-def data_status() -> None:
+def data_status(market: MarketOption = "BIST") -> None:
     """Depoda hangi hisselerin hangi tarihler arasında verisi var?"""
     store = _store()
-    series = store.summary(Market.BIST)
+    series = store.summary(market)
     if not series:
-        typer.echo(f"Depo boş ({store.root}). Önce: borsa data update")
+        typer.echo(f"{market} deposu boş ({store.root}). Önce: borsa data update -m {market}")
         return
 
-    expected = clock.last_completed_session()
+    expected = spec(market).calendar.last_completed_session()
     stale = [s for s in series if s.last < expected]
     typer.echo(f"Depo: {store.root}")
     typer.echo(f"{'HİSSE':<8} {'İLK':<10} {'SON':<10} {'GÜN':>6}")
@@ -186,11 +222,15 @@ def data_status() -> None:
 def data_show(
     symbol: Annotated[str, typer.Argument(help="Hisse kodu, ör. THYAO")],
     days: Annotated[int, typer.Option("--days", "-n", min=1, help="Kaç gün gösterilsin")] = 10,
+    market: MarketOption = "BIST",
 ) -> None:
     """Bir hissenin son günlerini göster."""
-    bars = _store().read(Market.BIST, symbol.upper())
+    bars = _store().read(market, symbol.upper())
     if bars.empty:
-        typer.echo(f"{symbol.upper()} için kayıt yok. Önce: borsa data update {symbol.upper()}")
+        typer.echo(
+            f"{symbol.upper()} için {market} kaydı yok. "
+            f"Önce: borsa data update -m {market} {symbol.upper()}"
+        )
         raise typer.Exit(1)
     table = bars.tail(days).copy()
     table["date"] = table["date"].dt.date
@@ -202,18 +242,20 @@ def data_check(
     symbols: Annotated[
         list[str] | None, typer.Argument(help="Hisse kodları. Boşsa depodaki tüm hisseler.")
     ] = None,
+    market: MarketOption = "BIST",
 ) -> None:
     """Kayıtlı verinin kalitesini denetle (eksik gün, sıçrama, güncellik...)."""
     store = _store()
-    targets = sorted({s.upper() for s in symbols}) if symbols else store.symbols(Market.BIST)
+    targets = sorted({s.upper() for s in symbols}) if symbols else store.symbols(market)
     if not targets:
-        typer.echo("Denetlenecek veri yok. Önce: borsa data update")
+        typer.echo(f"Denetlenecek veri yok. Önce: borsa data update -m {market}")
         return
 
-    expected = clock.last_completed_session()
+    calendar = spec(market).calendar
+    expected = calendar.last_completed_session()
     errors = warnings = 0
     for symbol in targets:
-        issues = check_bars(store.read(Market.BIST, symbol), expected_last=expected)
+        issues = check_bars(store.read(market, symbol), expected_last=expected, calendar=calendar)
         for issue in issues:
             sample = ", ".join(str(day) for day in issue.dates[:3])
             more = f" (+{len(issue.dates) - 3})" if len(issue.dates) > 3 else ""
@@ -341,16 +383,17 @@ def backtest(
 
 
 @data_app.command("sectors")
-def data_sectors() -> None:
+def data_sectors(market: MarketOption = "BIST") -> None:
     """Depodaki hisselerin sektör bilgisini indir (sektör sınırı kuralı için)."""
     store = _store()
-    symbols = store.symbols(Market.BIST)
+    symbols = store.symbols(market)
     if not symbols:
-        typer.echo("Depo boş. Önce: borsa data update")
+        typer.echo(f"{market} deposu boş. Önce: borsa data update -m {market}")
         raise typer.Exit(1)
-    source = _source()
-    instruments = load_instruments(get_settings().data_dir)
-    typer.echo(f"{len(symbols)} hissenin sektörü alınıyor (hisse başına birkaç saniye)...")
+    source = _source(market)
+    instruments = load_instruments(get_settings().data_dir, market)
+    pace = "hisse başına birkaç saniye" if market is Market.BIST else "hisse listesinden"
+    typer.echo(f"{len(symbols)} hissenin sektörü alınıyor ({pace})...")
     failed = []
     for n, symbol in enumerate(symbols, 1):
         try:
@@ -361,7 +404,7 @@ def data_sectors() -> None:
             continue
         instruments.setdefault(symbol, {})["sector"] = sector or ""
         typer.echo(f"  [{n}/{len(symbols)}] {symbol:<8} {sector or '(bilinmiyor)'}")
-    path = save_instruments(get_settings().data_dir, instruments)
+    path = save_instruments(get_settings().data_dir, instruments, market)
     counts = Counter(info.get("sector") or "(bilinmiyor)" for info in instruments.values())
     for sector, count in counts.most_common():
         typer.echo(f"  {count:>3}  {sector}")
@@ -531,7 +574,7 @@ def run_cycle(update: bool = True, only: str | None = None) -> list[SessionRepor
         typer.echo(f"Veri güncelleniyor ({len(targets)} hisse)...")
         results = update_many(source, store, targets)
         failed = [r.symbol for r in results if r.status is UpdateStatus.FAILED]
-        update_symbol(_source(Market.INDEX), store, settings.benchmark)
+        _update_benchmark(Market.BIST, store)
         if failed:
             typer.echo(f"Güncellenemeyen: {' '.join(failed)}", err=True)
             log = logging.getLogger("borsa_asistani.cli")

@@ -48,7 +48,7 @@ def test_data_akisi(monkeypatch):
     from borsa_asistani import cli
 
     src = FakeSource({"THYAO": make_bars(date(2026, 1, 5), date(2026, 1, 30))})
-    monkeypatch.setattr(cli, "_source", lambda market=None: src)
+    monkeypatch.setattr(cli, "_source", lambda market=None, **_: src)
 
     result = runner.invoke(app, ["data", "update"])
     assert result.exit_code == 0, result.output
@@ -71,13 +71,13 @@ def test_data_update_hepsi_hataliysa_cikis_kodu(monkeypatch):
 
     from borsa_asistani import cli
 
-    monkeypatch.setattr(cli, "_source", lambda market=None: FakeSource())
+    monkeypatch.setattr(cli, "_source", lambda market=None, **_: FakeSource())
     result = runner.invoke(app, ["data", "update", "YOK"])
     assert result.exit_code == 1
 
 
 def test_data_bos_depo():
-    assert "Depo boş" in runner.invoke(app, ["data", "status"]).output
+    assert "BIST deposu boş" in runner.invoke(app, ["data", "status"]).output
     assert runner.invoke(app, ["data", "show", "THYAO"]).exit_code == 1
 
 
@@ -165,7 +165,7 @@ def test_sektor_indirme(monkeypatch):
                 raise DataSourceError("bulunamadı")
             return {"THYAO": "Ulaştırma", "GARAN": "Banka"}[symbol]
 
-    monkeypatch.setattr(cli, "_source", lambda market=None: Source())
+    monkeypatch.setattr(cli, "_source", lambda market=None, **_: Source())
     result = runner.invoke(app, ["data", "sectors"])
     assert result.exit_code == 0, result.output
     assert "hatalı: XXXXX" in result.output
@@ -261,7 +261,7 @@ def test_kaynak_coktugunde_hata_loglanir(monkeypatch):
     logger = logging.getLogger("borsa_asistani")
     source = FakeSource({"THYAO": make_bars(date(2025, 1, 1), date(2025, 1, 31))})
     source.fail = {"THYAO", "XU100"}
-    monkeypatch.setattr(cli, "_source", lambda market=None: source)
+    monkeypatch.setattr(cli, "_source", lambda market=None, **_: source)
     logger.addHandler(handler)
     try:
         cli.run_cycle()
@@ -290,3 +290,47 @@ def test_gunluk_yedek_ve_uyari(monkeypatch, fake_bot, capsys):
     get_settings.cache_clear()
     cli.daily_backup()
     assert fake_bot.sent[-1]["filename"].startswith("borsa-")
+
+
+def test_abd_veri_guncelleme(monkeypatch):
+    from borsa_asistani.data.models import Instrument
+    from borsa_asistani.storage.instruments import load_sectors
+
+    class UsFake(FakeSource):
+        market = Market.US
+
+        def list_instruments(self):
+            return [Instrument(s, s, Market.US, "USD", "Energy") for s in sorted(self.data)]
+
+        def fetch_sector(self, symbol):
+            return "Energy"
+
+    data = {"XOM": make_bars(date(2026, 1, 5), date(2026, 1, 30))}
+    seen = []
+
+    def fake_source(market=None, benchmark=False):
+        seen.append((market, benchmark))
+        src = UsFake({**data, "SPY": data["XOM"]})
+        src.market = Market.INDEX if benchmark else market
+        return src
+
+    monkeypatch.setattr(cli, "_source", fake_source)
+    result = runner.invoke(app, ["data", "update", "--market", "abd"])
+    assert result.exit_code == 0, result.output
+    assert "ABD (NYSE/NASDAQ)" in result.output
+    assert seen == [(Market.US, False), (Market.US, True)]
+    store = BarStore(get_settings().data_dir)
+    assert store.symbols(Market.US) == ["SPY", "XOM"]  # sahte liste SPY'ı da içeriyor
+    assert store.symbols(Market.INDEX) == ["SPY"]
+    assert load_sectors(get_settings().data_dir, Market.US)["XOM"] == "Energy"
+
+    assert "XOM" in runner.invoke(app, ["data", "status", "-m", "ABD"]).output
+    assert runner.invoke(app, ["data", "show", "XOM", "-m", "ABD"]).exit_code == 0
+    assert runner.invoke(app, ["data", "show", "XOM"]).exit_code == 1  # BIST'te yok
+    assert runner.invoke(app, ["data", "check", "-m", "ABD"]).exit_code == 0
+
+
+def test_bilinmeyen_piyasa_secenegi():
+    result = runner.invoke(app, ["data", "status", "--market", "LSE"])
+    assert result.exit_code == 2
+    assert "Bilinmeyen piyasa" in result.output
