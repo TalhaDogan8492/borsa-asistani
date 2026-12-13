@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 from helpers import FakeSource, make_bars
@@ -334,3 +334,53 @@ def test_bilinmeyen_piyasa_secenegi():
     result = runner.invoke(app, ["data", "status", "--market", "LSE"])
     assert result.exit_code == 2
     assert "Bilinmeyen piyasa" in result.output
+
+
+def test_abd_backtest_ve_portfoy(monkeypatch, tmp_path):
+    from borsa_asistani.core import clock
+
+    def us_bars(first, step):
+        return make_bars(date(2024, 1, 2), date(2025, 12, 31), first, step, calendar=clock.NYSE)
+
+    store = BarStore(get_settings().data_dir)
+    for symbol, step in [("AAPL", 0.5), ("XOM", 0.3)]:
+        store.write(Market.US, symbol, us_bars(200, step))
+    store.write(Market.INDEX, "SPY", us_bars(400, 0.2))
+
+    report = tmp_path / "abd.html"
+    result = runner.invoke(
+        app, ["backtest", "trend", "-m", "ABD", "--start", "2025-01-02", "--report", str(report)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "SPY" in result.output and "USD" in result.output
+    html = report.read_text(encoding="utf-8")
+    assert "ABD (NYSE/NASDAQ)" in html and "Kâr/zarar (USD)" in html and "XU100" not in html
+
+    result = runner.invoke(app, ["portfolio", "create", "abd", "--strategy", "trend", "-m", "ABD"])
+    assert result.exit_code == 0, result.output
+    assert "10.000 USD" in result.output
+
+    # ABD verisi var: BIST'e dokunmadan yalnızca ABD işlenir
+    monkeypatch.setattr(clock.NYSE, "now", lambda: datetime(2026, 1, 5, 18, tzinfo=clock.NYSE_TZ))
+    result = runner.invoke(app, ["run", "--no-update", "-m", "ABD"])
+    assert result.exit_code == 0, result.output
+    assert "[abd] 2025-12-31" in result.output and "USD" in result.output
+
+    result = runner.invoke(app, ["portfolio", "list"])
+    assert "ABD" in result.output and "USD" in result.output
+    result = runner.invoke(app, ["portfolio", "show", "abd"])
+    assert "ABD (NYSE/NASDAQ)" in result.output
+
+
+def test_etkin_piyasalar(monkeypatch):
+    store = BarStore(get_settings().data_dir)
+    with cli._db() as db:
+        assert cli.active_markets(store, db) == [Market.BIST]
+        store.write(Market.US, "AAPL", make_bars(date(2025, 1, 2), date(2025, 1, 31)))
+        assert cli.active_markets(store, db) == [Market.BIST, Market.US]
+
+
+def test_status_iki_piyasayi_gosterir():
+    result = runner.invoke(app, ["status"])
+    assert "Borsa İstanbul" in result.output and "ABD (NYSE/NASDAQ)" in result.output
+    assert "America/New_York" in result.output

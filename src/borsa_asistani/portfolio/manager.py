@@ -13,6 +13,9 @@ Her işlem günü için (backtest motoruyla aynı sırayla):
 Program birkaç gün çalışmadıysa kaçırılan günler sırayla işlenir. Henüz verisi
 inmemiş gün işlenmez. Nakit temettüler hesaba katılmaz (kaynak yalnızca
 bölünme/bedelsiz düzeltmesi yapıyor).
+
+Her portföy tek bir piyasada çalışır: o piyasanın hisseleri, işlem takvimi,
+fiyat adımı ve para birimi kullanılır.
 """
 
 from collections.abc import Mapping
@@ -24,9 +27,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from borsa_asistani.analysis.indicators import atr as atr_indicator
-from borsa_asistani.core import clock
+from borsa_asistani.core.clock import TradingCalendar
 from borsa_asistani.core.logger import get_logger
-from borsa_asistani.data.models import Market
+from borsa_asistani.core.markets import Market, spec
 from borsa_asistani.portfolio.db import (
     Event,
     Order,
@@ -79,6 +82,15 @@ class SessionReport:
     previous_equity: float = 0.0
     initial_cash: float = 0.0
     positions: int = 0
+    market: Market = Market.BIST
+
+    @property
+    def currency(self) -> str:
+        return spec(self.market).currency
+
+    @property
+    def unit(self) -> str:
+        return spec(self.market).unit
 
 
 # --- oluşturma ve sorgulama -----------------------------------------------------
@@ -94,6 +106,7 @@ def create_portfolio(
     slippage: float,
     strategy_params: dict | None = None,
     use_ticks: bool = True,
+    market: Market = Market.BIST,
 ) -> Portfolio:
     if strategy not in STRATEGIES:
         raise PortfolioError(f"Bilinmeyen strateji: {strategy}")
@@ -102,8 +115,13 @@ def create_portfolio(
     if get_portfolio(db, name) is not None:
         raise PortfolioError(f"'{name}' adında bir portföy zaten var")
     STRATEGIES[strategy](**(strategy_params or {}))  # parametreler geçerli mi?
+    try:
+        market = spec(market).market
+    except ValueError as exc:
+        raise PortfolioError(str(exc)) from exc
     portfolio = Portfolio(
         name=name,
+        market=market.value,
         strategy=strategy,
         strategy_params=strategy_params or {},
         risk=risk.to_dict(),
@@ -122,8 +140,12 @@ def get_portfolio(db: Session, name: str) -> Portfolio | None:
     return db.scalar(select(Portfolio).where(Portfolio.name == name))
 
 
-def list_portfolios(db: Session) -> list[Portfolio]:
-    return list(db.scalars(select(Portfolio).order_by(Portfolio.name)))
+def list_portfolios(db: Session, market: Market | None = None) -> list[Portfolio]:
+    """Portföyler (ada göre); `market` verilirse yalnızca o piyasanınkiler."""
+    query = select(Portfolio).order_by(Portfolio.name)
+    if market is not None:
+        query = query.where(Portfolio.market == Market(market).value)
+    return list(db.scalars(query))
 
 
 def equity_of(portfolio: Portfolio) -> float:
@@ -138,15 +160,15 @@ def unnotified_events(db: Session) -> list[Event]:
 # --- günlük döngü ---------------------------------------------------------------
 
 
-class _Market:
+class _MarketData:
     """Bir çalıştırmada kullanılan fiyat ve sinyal tabloları (bir kez hesaplanır)."""
 
-    def __init__(self, store: BarStore, strategy: Strategy, risk: RiskConfig):
+    def __init__(self, store: BarStore, market: Market, strategy: Strategy, risk: RiskConfig):
         self.bars: dict[str, pd.DataFrame] = {}
         self.signals: dict[str, pd.DataFrame] = {}
         self.atr: dict[str, pd.Series] = {}
-        for symbol in store.symbols(Market.BIST):
-            bars = store.read(Market.BIST, symbol)
+        for symbol in store.symbols(market):
+            bars = store.read(market, symbol)
             if bars.empty:
                 continue
             self.bars[symbol] = bars.set_index("date")
@@ -222,7 +244,7 @@ def _close(
     return trade
 
 
-def _adjust_for_splits(portfolio: Portfolio, market: _Market, day: date, report: SessionReport):
+def _adjust_for_splits(portfolio: Portfolio, market: _MarketData, day: date, report: SessionReport):
     for position in portfolio.positions:
         current = market.close_on(position.symbol, position.mark_date)
         if current is None or current <= 0:
@@ -248,7 +270,7 @@ def _adjust_for_splits(portfolio: Portfolio, market: _Market, day: date, report:
 
 def _execute_orders(
     portfolio: Portfolio,
-    market: _Market,
+    market: _MarketData,
     day: date,
     risk: RiskConfig,
     costs: Costs,
@@ -313,7 +335,7 @@ def _execute_orders(
         report.filled.append(order)
 
 
-def _check_stops(portfolio: Portfolio, market: _Market, day: date, costs: Costs, report):
+def _check_stops(portfolio: Portfolio, market: _MarketData, day: date, costs: Costs, report):
     for position in list(portfolio.positions):
         if position.stop_price is None:
             continue
@@ -345,19 +367,21 @@ def _check_stops(portfolio: Portfolio, market: _Market, day: date, costs: Costs,
             portfolio,
             day,
             "stop",
-            f"{trade.symbol} stop ile satıldı: {price:.2f} TL, "
-            f"kâr/zarar {trade.pnl:,.0f} TL ({trade.return_pct:+.1%})",
+            f"{trade.symbol} stop ile satıldı: {price:.2f} {portfolio.currency}, "
+            f"kâr/zarar {trade.pnl:,.0f} {portfolio.currency} ({trade.return_pct:+.1%})",
             report,
         )
 
 
-def _blocked(portfolio: Portfolio, day: date, risk: RiskConfig) -> set[str]:
+def _blocked(
+    portfolio: Portfolio, day: date, risk: RiskConfig, calendar: TradingCalendar
+) -> set[str]:
     """Stop ile çıkılıp bekleme süresi dolmamış hisseler."""
     blocked = set()
     for trade in portfolio.trades:
         if trade.reason != "stop" or trade.exit_date is None:
             continue
-        elapsed = len(clock.trading_days(trade.exit_date, day)) - 1
+        elapsed = len(calendar.trading_days(trade.exit_date, day)) - 1
         if elapsed < risk.cooldown_days:
             blocked.add(trade.symbol)
     return blocked
@@ -365,7 +389,7 @@ def _blocked(portfolio: Portfolio, day: date, risk: RiskConfig) -> set[str]:
 
 def _plan(
     portfolio: Portfolio,
-    market: _Market,
+    market: _MarketData,
     day: date,
     risk: RiskConfig,
     sectors: Mapping[str, str],
@@ -377,9 +401,9 @@ def _plan(
         if signal is not None:
             signals[symbol] = signal
     held = [p.symbol for p in portfolio.positions]
-    plan = plan_orders(
-        held, signals, equity_of(portfolio), risk, sectors, _blocked(portfolio, day, risk)
-    )
+    calendar = portfolio.market_spec.calendar
+    blocked = _blocked(portfolio, day, risk, calendar)
+    plan = plan_orders(held, signals, equity_of(portfolio), risk, sectors, blocked)
     for symbol in plan.sells:
         order = Order(symbol=symbol, side=OrderSide.SELL, reason="sinyal", plan_date=day)
         portfolio.orders.append(order)
@@ -392,7 +416,7 @@ def _plan(
         report.planned.append(order)
 
 
-def _mark(portfolio: Portfolio, market: _Market, day: date) -> None:
+def _mark(portfolio: Portfolio, market: _MarketData, day: date) -> None:
     """Pozisyonları o günün kapanışıyla değerler (işlem görmediyse fiyat değişmez)."""
     for position in portfolio.positions:
         close = market.close_on(position.symbol, day)
@@ -407,14 +431,26 @@ def run_portfolio(
     until: date,
     sectors: Mapping[str, str] | None = None,
 ) -> list[SessionReport]:
-    """Portföyü `until` gününe kadar (dahil) işler; işlenen her gün için rapor döner."""
+    """Portföyü `until` gününe kadar (dahil) işler; işlenen her gün için rapor döner.
+
+    `until` portföyün piyasasının günüdür (ör. `calendar.last_completed_session()`);
+    `sectors` o piyasanın hisse -> sektör eşlemesidir.
+    """
     strategy = STRATEGIES[portfolio.strategy](**portfolio.strategy_params)
     risk = RiskConfig(**portfolio.risk)
-    costs = Costs(portfolio.commission_rate, portfolio.slippage, use_ticks=portfolio.use_ticks)
+    info = portfolio.market_spec
+    costs = Costs(
+        portfolio.commission_rate,
+        portfolio.slippage,
+        use_ticks=portfolio.use_ticks,
+        market=info.market,
+    )
     sectors = sectors or {}
-    market = _Market(store, strategy, risk)
+    market = _MarketData(store, info.market, strategy, risk)
     if market.dates.empty:
-        raise PortfolioError("Depoda fiyat verisi yok. Önce: borsa data update")
+        raise PortfolioError(
+            f"Depoda {info.market} fiyat verisi yok. Önce: borsa data update -m {info.market}"
+        )
 
     if portfolio.last_session is None:
         # İlk çalıştırma: yalnızca son günün kapanışına göre emir planlanır
@@ -423,7 +459,7 @@ def run_portfolio(
             return []
         sessions = [available[-1].date()]
     else:
-        sessions = clock.trading_days(portfolio.last_session, until)[1:]
+        sessions = info.calendar.trading_days(portfolio.last_session, until)[1:]
 
     reports = []
     previous = portfolio.snapshots[-1].equity if portfolio.snapshots else portfolio.initial_cash
@@ -436,6 +472,7 @@ def run_portfolio(
             session=day,
             previous_equity=previous,
             initial_cash=portfolio.initial_cash,
+            market=info.market,
         )
         if portfolio.last_session is not None:
             _adjust_for_splits(portfolio, market, day, report)

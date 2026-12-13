@@ -9,9 +9,15 @@ from borsa_asistani.core import clock
 from borsa_asistani.data.models import Instrument, Market, validate_bars
 
 
-def make_bars(start: date, end: date, first_close: float = 100.0, step: float = 1.0):
-    """`start`-`end` arasındaki her işlem günü için düzgün, geçerli fiyatlar."""
-    days = clock.trading_days(start, end)
+def make_bars(
+    start: date,
+    end: date,
+    first_close: float = 100.0,
+    step: float = 1.0,
+    calendar: clock.TradingCalendar = clock.BIST,
+):
+    """`start`-`end` arasındaki her işlem günü (verilen takvimde) için düzgün, geçerli fiyatlar."""
+    days = calendar.trading_days(start, end)
     closes = [first_close + i * step for i in range(len(days))]
     return validate_bars(
         pd.DataFrame(

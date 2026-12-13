@@ -29,6 +29,7 @@ import numpy as np
 import pandas as pd
 
 from borsa_asistani.analysis.indicators import atr as atr_indicator
+from borsa_asistani.core.markets import Market, spec
 from borsa_asistani.strategies.base import Strategy
 from borsa_asistani.trading.execution import (
     Costs,
@@ -53,16 +54,27 @@ class BacktestConfig:
     start: date | None = None
     end: date | None = None
     risk: RiskConfig = field(default_factory=RiskConfig)
+    #: Hisselerin piyasası (para birimi ve raporlama için)
+    market: Market = Market.BIST
 
     def __post_init__(self) -> None:
         if self.initial_cash <= 0:
             raise ValueError("Başlangıç nakdi pozitif olmalı")
         if not (0 <= self.commission_rate < 0.1 and 0 <= self.slippage < 0.1):
             raise ValueError("Komisyon ve kayma oranları 0 ile 0.1 arasında olmalı")
+        spec(self.market)  # hisse piyasası mı?
 
     @property
     def costs(self) -> Costs:
-        return Costs(self.commission_rate, self.slippage, use_ticks=False)
+        return Costs(self.commission_rate, self.slippage, use_ticks=False, market=self.market)
+
+    @property
+    def currency(self) -> str:
+        return spec(self.market).currency
+
+    @property
+    def unit(self) -> str:
+        return spec(self.market).unit
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,7 +85,7 @@ class Trade:
     exit_date: date | None  # None: pozisyon hâlâ açık
     exit_price: float  # açıksa son kapanış
     shares: int
-    pnl: float  # komisyonlar düşülmüş net kâr/zarar (TL)
+    pnl: float  # komisyonlar düşülmüş net kâr/zarar (piyasanın para biriminde)
     return_pct: float  # komisyonlar dahil net getiri
     days: int  # pozisyonda geçen işlem günü
     reason: str | None = None  # "sinyal", "stop" veya açıksa None
@@ -85,7 +97,7 @@ class BacktestResult:
     params: dict[str, object]
     config: BacktestConfig
     symbols: list[str]
-    #: Günlük portföy değeri (TL)
+    #: Günlük portföy değeri (piyasanın para biriminde)
     equity: pd.Series
     #: Günlük yatırımda olan oran (0-1)
     exposure: pd.Series
@@ -133,7 +145,7 @@ def run_backtest(
         universe: Hisse kodu -> standart fiyat tablosu. Sinyallerin ısınması için
             `config.start`'tan önceki geçmiş de verilmelidir (ör. SMA200 için 200 gün).
         config: Maliyetler, nakit, tarih aralığı, risk kuralları.
-        benchmark: Kıyaslama endeksinin fiyat tablosu (ör. XU100).
+        benchmark: Kıyaslama serisinin fiyat tablosu (ör. XU100, SPY).
         sectors: Hisse -> sektör (sektör sınırı için).
     """
     config = config or BacktestConfig()
