@@ -155,18 +155,22 @@ Her faz birkaç küçük adımdan oluşur; her faz = bir dal + bir PR + testler.
 
 **Bitti sayılır:** Asistan 7/24 sunucuda çalışıyor, `main`'e giren her değişiklik otomatik yayına çıkıyor.
 
-### Faz 7 — Çoklu piyasa ve para birimi (v1.1)
+### Faz 7 — Çoklu piyasa ve para birimi (v1.1) ✅
 
-- [ ] Piyasaya ABD (NYSE/NASDAQ); piyasa başına saat dilimi, seans saatleri, tatil takvimi
+- [x] Piyasaya ABD (NYSE/NASDAQ); piyasa başına saat dilimi, seans saatleri, tatil takvimi
   (`holidays.financial_holidays("NYSE")`), kesinleşme gecikmesi
-- [ ] Enstrümana para birimi; portföy başına para birimi (TL portföyü, USD portföyü)
-- [ ] ABD veri kaynağı (`yfinance` ile başla; kaynak arayüzü değiştirilebilir kalsın) ve evren:
+- [x] Enstrümana para birimi; portföy başına para birimi (TL portföyü, USD portföyü)
+- [x] ABD veri kaynağı (`yfinance` ile başla; kaynak arayüzü değiştirilebilir kalsın) ve evren:
   S&P 500. Kıyaslama: SPY
-- [ ] ABD maliyet modeli (komisyon, kayma; fiyat adımı 0,01 USD), kesirli değil tam adet
-- [ ] Backtest, sanal cüzdan, Telegram ve web panelinin piyasa/para birimi seçebilmesi
+- [x] ABD maliyet modeli (komisyon, kayma; fiyat adımı 0,01 USD), kesirli değil tam adet
+- [x] Backtest, sanal cüzdan, Telegram ve web panelinin piyasa/para birimi seçebilmesi
 
 **Bitti sayılır:** `borsa data update --market ABD` çalışıyor; trend stratejisi ABD'de backtest
 edilip S&P 500'e (SPY) karşı raporlanıyor; bir USD sanal portföyü günlük döngüde işleniyor.
+
+Sonuç (trend, 100.000 USD, 2015–2026): yıllık %20,7, maks. düşüş -%31,3; SPY %10,9 / -%34,1.
+Hisse, S&P 500'e girdiği günden önce alınmaz; yine de hayatta kalma yanlılığı vardır
+(endeksten çıkan şirketler evrende yok).
 
 ### Faz 8 — Etki verisi ve "neden hareket ediyor" analizi (v1.2)
 

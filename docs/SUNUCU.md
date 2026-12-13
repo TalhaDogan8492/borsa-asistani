@@ -4,7 +4,7 @@ Asistan sunucuda üç Docker konteyneri olarak çalışır:
 
 | Konteyner | Görevi |
 | --- | --- |
-| `bot` | Telegram botu. Her işlem günü 18:45'te veriyi günceller, portföyleri işler, raporu gönderir ve yedek alır. |
+| `bot` | Telegram botu. Her işlem günü 18:45'te (BIST) veriyi günceller, portföyleri işler, raporu gönderir ve yedek alır. ABD verisi veya portföyü varsa aynısını New York saatiyle 17:30'da (Türkiye'de gece 00:30/01:30) sessizce yapar. |
 | `web` | Web paneli. Dışarıya kapalıdır, yalnızca Caddy üzerinden erişilir. |
 | `caddy` | HTTPS. Let's Encrypt sertifikasını kendisi alır ve yeniler. |
 
@@ -111,6 +111,9 @@ docker compose run --rm -T bot tar -xzf - -C /data < borsa_veri.tgz && rm borsa_
 docker compose run --rm bot borsa data update
 docker compose run --rm bot borsa data sectors
 docker compose run --rm bot borsa portfolio create trend --strategy trend
+# İsteğe bağlı: ABD (S&P 500, ~5 dakika) ve USD portföyü
+docker compose run --rm bot borsa data update --market ABD
+docker compose run --rm bot borsa portfolio create abd-trend --strategy trend --market ABD
 ```
 
 ## 6. Başlatma
