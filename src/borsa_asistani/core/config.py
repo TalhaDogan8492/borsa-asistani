@@ -78,8 +78,10 @@ class Settings(BaseSettings):
         default="SP500", description="ABD'de takip edilen hisseler (S&P 500)"
     )
     us_benchmark: str = Field(default="SPY", description="ABD kıyaslama serisi")
+    #: 10 pozisyonda hisse başına ~10.000 USD: tam adet alındığı için daha az sermayede
+    #: fiyatı 1.000 USD'yi aşan hisseler (S&P 500'de ~13 tane) hiç alınamıyor
     us_initial_cash: Decimal = Field(
-        default=Decimal("10000"), gt=0, description="ABD sanal cüzdanı başlangıç bakiyesi (USD)"
+        default=Decimal("100000"), gt=0, description="ABD sanal cüzdanı başlangıç bakiyesi (USD)"
     )
     us_commission_rate: float = Field(
         default=0.001, ge=0, lt=0.1, description="ABD'de alış ve satışta ayrı ayrı komisyon"

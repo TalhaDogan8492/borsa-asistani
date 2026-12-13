@@ -358,7 +358,7 @@ def test_abd_backtest_ve_portfoy(monkeypatch, tmp_path):
 
     result = runner.invoke(app, ["portfolio", "create", "abd", "--strategy", "trend", "-m", "ABD"])
     assert result.exit_code == 0, result.output
-    assert "10.000 USD" in result.output
+    assert "100.000 USD" in result.output
 
     # ABD verisi var: BIST'e dokunmadan yalnızca ABD işlenir
     monkeypatch.setattr(clock.NYSE, "now", lambda: datetime(2026, 1, 5, 18, tzinfo=clock.NYSE_TZ))
