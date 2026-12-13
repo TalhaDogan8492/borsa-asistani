@@ -153,3 +153,15 @@ def test_bos_yanit():
 def test_desteklenmeyen_evren():
     with pytest.raises(ValueError, match="SP500"):
         UsSource(universe="NDX")
+
+
+def test_kucuk_aralik_hatasi_onarilir_buyugu_reddedilir(caplog):
+    frame = yahoo_frame()
+    frame.iloc[1, frame.columns.get_loc("Open")] = 98.9  # en düşük 99,0'ın %0,1 altında
+    bars = source(FakeYahoo(frame)).fetch_bars("HUBB")
+    assert bars["low"].iloc[1] == 98.9
+    assert "aralık dışı" in caplog.text
+
+    frame.iloc[1, frame.columns.get_loc("Open")] = 90.0  # %9 altında: bozuk veri
+    with pytest.raises(ValueError, match="tutarsız"):
+        source(FakeYahoo(frame)).fetch_bars("HUBB")

@@ -12,6 +12,8 @@ veya gerçek zamanlı bir sağlayıcıyla değiştirilebilir.
 - **Geçmiş `HISTORY_START`'tan başlar.** Yahoo bazı hisselerde 1960'lara kadar
   iner; o kadar eski veri bugünkü S&P 500 listesiyle anlamlı değildir.
 - Yahoo bazen işlem olmayan günler için boş satır döndürür; bunlar atılır.
+- Yahoo'da açılış/kapanış nadiren gün aralığının biraz dışında kalır; küçük farklar
+  onarılıp loglanır (bkz. `_repair_range`), büyükleri bozuk veri sayılır.
 
 Hisse listesi Wikipedia'daki "List of S&P 500 companies" tablosundan okunur;
 GICS sektörleri de oradan gelir. Hisse kodları Yahoo biçimindedir (BRK.B → BRK-B).
@@ -43,6 +45,8 @@ SP500_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
 USER_AGENT = "borsa-asistani/0.1 (kisisel kullanim)"
 #: Bundan eski fiyatlar indirilmez
 HISTORY_START = date(2000, 1, 1)
+#: Açılış/kapanış gün aralığının en fazla bu oranda dışındaysa onarılır (bkz. `_repair_range`)
+RANGE_REPAIR_LIMIT = 0.02
 CURRENCY = "USD"
 
 _COLUMN_MAP = {"Open": "open", "High": "high", "Low": "low", "Close": "close", "Volume": "volume"}
@@ -235,4 +239,29 @@ class UsSource:
             log.debug("Fiyatı olmayan %d satır atıldı", int(empty.sum()))
             frame = frame[~empty]
         frame = frame.assign(volume=frame["volume"].fillna(0.0))
-        return validate_bars(frame)
+        return validate_bars(_repair_range(frame))
+
+
+def _repair_range(frame: pd.DataFrame) -> pd.DataFrame:
+    """Yahoo'da açılış/kapanışın gün aralığının biraz dışında kaldığı mumları düzeltir.
+
+    Ör. HUBB 2021-05-05: açılış 195,98 ama en düşük 196,21. Fark `RANGE_REPAIR_LIMIT`'i
+    geçmiyorsa aralık açılış ve kapanışı kapsayacak kadar genişletilir ve uyarı
+    loglanır; daha büyük tutarsızlık bozuk veridir ve `validate_bars` reddeder.
+    """
+    top = frame[["open", "close"]].max(axis=1)
+    bottom = frame[["open", "close"]].min(axis=1)
+    above = frame["high"] < top
+    below = frame["low"] > bottom
+    small = (top / frame["high"] - 1 <= RANGE_REPAIR_LIMIT) & (
+        1 - bottom / frame["low"] <= RANGE_REPAIR_LIMIT
+    )
+    fix = (above | below) & small
+    if not fix.any():
+        return frame
+    days = [d.date().isoformat() for d in frame.loc[fix, "date"]]
+    log.warning("Yahoo verisinde aralık dışı açılış/kapanış düzeltildi: %s", ", ".join(days[:5]))
+    frame = frame.copy()
+    frame.loc[fix, "high"] = frame.loc[fix, ["high", "open", "close"]].max(axis=1)
+    frame.loc[fix, "low"] = frame.loc[fix, ["low", "open", "close"]].min(axis=1)
+    return frame
