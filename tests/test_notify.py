@@ -6,6 +6,7 @@ import pytest
 from helpers import FakeBot, make_bars
 from telegram.ext import ApplicationHandlerStop
 
+from borsa_asistani.core import clock
 from borsa_asistani.core.config import Settings, get_settings
 from borsa_asistani.data.models import Market
 from borsa_asistani.notify import messages
@@ -91,6 +92,22 @@ def test_gunluk_rapor_birden_cok_gun_ve_portfoy():
     assert "07.12.2026 – 08.12.2026 (2 gün)" in trend
     assert "dönem -%1,0" in trend
     assert "Yeni emir yok." in donus
+
+
+def test_abd_raporu_dolar_ve_adet():
+    report = _report(
+        date(2026, 12, 8),
+        market=Market.US,
+        filled=[
+            _order(OrderSide.BUY, "AAPL", shares=7, fill_price=231.5, fill_date=date(2026, 12, 8))
+        ],
+        planned=[_order(OrderSide.BUY, "BRK-B", budget=1_000)],
+    )
+    [text] = messages.daily_report([report])
+    assert "<b>trend</b> · ABD · 08.12.2026" in text
+    assert "102.000 USD" in text and "TL" not in text
+    assert "alış <b>AAPL</b> 7 adet @ 231,50" in text
+    assert "alış <b>BRK-B</b> (~1.000 USD)" in text
 
 
 def test_html_kacirilir():
@@ -213,6 +230,81 @@ def test_komutlar(services):
     assert "/hisse" in commands.yardim([])[0]
 
 
+@pytest.fixture
+def us_services(services):
+    """`services` + ABD hisseleri, SPY ve bir ABD portföyü."""
+    store = services.store
+    start, end = date(2025, 1, 1), date(2025, 12, 31)
+    for symbol, step in [("AAPL", 0.4), ("BRK-B", 0.2)]:
+        store.write(Market.US, symbol, make_bars(start, end, 150, step, clock.NYSE))
+    store.write(Market.INDEX, "SPY", make_bars(start, end, 500, 0.3, clock.NYSE))
+    with services.open_db() as db:
+        portfolio = create_portfolio(
+            db,
+            "abd",
+            "trend",
+            10_000,
+            RiskConfig(max_positions=2),
+            0.001,
+            0.0005,
+            market=Market.US,
+        )
+        run_portfolio(db, portfolio, store, date(2025, 12, 1))
+        run_portfolio(db, portfolio, store, date(2025, 12, 31))
+    return services
+
+
+def test_abd_komutlari(us_services):
+    commands = tg.Commands(us_services)
+    [text] = commands.hisse(["brk-b"])
+    assert "<b>BRK-B</b> · ABD (NYSE/NASDAQ)" in text and "USD" in text
+    assert "Portföylerde" in text and "abd:" in text
+    [text] = commands.hisse(["THYAO"])
+    assert "Borsa İstanbul" in text and "abd:" not in text  # ABD portföyü BIST hissesi tutmaz
+
+    abd, trend = commands.performans([])
+    assert "<b>abd</b> · ABD" in abd and "SPY aynı dönemde" in abd and "USD" in abd
+    assert "XU100 aynı dönemde" in trend
+    texts = commands.portfoy([])
+    assert any("10." in s and "USD" in s for s in texts)
+
+
+def test_abd_gunluk_isi_sessiz_ve_yalnizca_etkinse(services, monkeypatch):
+    monkeypatch.setattr(clock.TradingCalendar, "is_trading_day", lambda self, day: True)
+    calls = []
+
+    def cycle(market):
+        calls.append(market)
+        return [_report(date(2025, 12, 31), market=market)]
+
+    services.cycle = cycle
+    job = tg.make_daily_job(services, CHAT_ID, Market.US, silent=True)
+    bot = FakeBot()
+    asyncio.run(job(SimpleNamespace(bot=bot)))
+    assert calls == [] and bot.sent == []  # ABD verisi ve portföyü yok
+
+    services.store.write(
+        Market.US, "AAPL", make_bars(date(2025, 12, 1), date(2025, 12, 31), 150, 1, clock.NYSE)
+    )
+    asyncio.run(job(SimpleNamespace(bot=bot)))
+    assert calls == [Market.US]
+    assert "ABD" in bot.sent[0]["text"] and "USD" in bot.sent[0]["text"]
+    assert all(m["disable_notification"] for m in bot.sent if "text" in m)
+
+
+def test_abd_gunluk_isi_kendi_takvimine_bakar(services, monkeypatch):
+    seen = []
+
+    def is_trading_day(self, day):
+        seen.append(self.code)
+        return False
+
+    monkeypatch.setattr(clock.TradingCalendar, "is_trading_day", is_trading_day)
+    asyncio.run(tg.make_daily_job(services, CHAT_ID, Market.US)(SimpleNamespace(bot=FakeBot())))
+    asyncio.run(tg.make_daily_job(services, CHAT_ID)(SimpleNamespace(bot=FakeBot())))
+    assert seen == [clock.NYSE.code, clock.BIST.code]
+
+
 def test_komut_isleyicisi_yanit_verir(services):
     commands = tg.Commands(services)
     handler = tg._command_handler(commands.hisse)
@@ -262,12 +354,10 @@ def test_gonderilemeyen_uyari_sonra_yeniden_denenir(services):
 
 
 def test_gunluk_is(services, monkeypatch):
-    from borsa_asistani.core import clock
-
     calls = []
 
-    def cycle():
-        calls.append(1)
+    def cycle(market):
+        calls.append(market)
         return [_report(date(2025, 12, 31))]
 
     services.cycle = cycle
@@ -275,20 +365,21 @@ def test_gunluk_is(services, monkeypatch):
     bot = FakeBot()
     context = SimpleNamespace(bot=bot)
 
-    monkeypatch.setattr(clock, "is_trading_day", lambda day: False)
+    monkeypatch.setattr(clock.TradingCalendar, "is_trading_day", lambda self, day: False)
     asyncio.run(job(context))
     assert calls == [] and bot.sent == []
 
-    monkeypatch.setattr(clock, "is_trading_day", lambda day: True)
+    monkeypatch.setattr(clock.TradingCalendar, "is_trading_day", lambda self, day: True)
     asyncio.run(job(context))
-    assert calls == [1] and "📊" in bot.sent[0]["text"]
+    assert calls == [Market.BIST] and "📊" in bot.sent[0]["text"]
+    assert bot.sent[0]["disable_notification"] is False
 
-    services.cycle = lambda: []
+    services.cycle = lambda market: []
     bot.sent.clear()
     asyncio.run(job(context))
     assert "yeni gün yok" in bot.sent[0]["text"]
 
-    def broken():
+    def broken(market):
         raise RuntimeError("veri kaynağı çöktü")
 
     services.cycle = broken
@@ -304,14 +395,22 @@ def test_uygulama_kurulur(services):
     assert len(application.handlers[-1]) == 1  # yetki kontrolü en önde
     jobs = tg.build_application("123:ABC", CHAT_ID, services).job_queue.jobs()
     assert [job.name for job in jobs] == ["kalp-atisi"]
+    application = tg.build_application(
+        "123:ABC", CHAT_ID, services, at=time(18, 45), us_at=time(17, 30)
+    )
+    names = {job.name for job in application.job_queue.jobs()}
+    assert names == {"gunluk-dongu", "gunluk-dongu-abd", "kalp-atisi"}
+    assert tg.schedule_text(time(18, 45), time(17, 30)) == (
+        "Günlük döngü: BIST hafta içi 18:45 (İstanbul); ABD hafta içi 17:30 (New York, veri varsa)."
+    )
+    assert tg.schedule_text(None, None) == "Günlük döngü kapalı."
 
 
 def test_gunluk_is_yedek_alir(services, monkeypatch):
-    from borsa_asistani.core import clock
     from borsa_asistani.ops.backup import list_backups
 
-    monkeypatch.setattr(clock, "is_trading_day", lambda day: True)
-    services.cycle = lambda: [_report(date(2025, 12, 31))]
+    monkeypatch.setattr(clock.TradingCalendar, "is_trading_day", lambda self, day: True)
+    services.cycle = lambda market: [_report(date(2025, 12, 31))]
     bot = FakeBot()
     asyncio.run(tg.make_daily_job(services, CHAT_ID)(SimpleNamespace(bot=bot)))
     assert len(list_backups(services.settings.data_dir)) == 1

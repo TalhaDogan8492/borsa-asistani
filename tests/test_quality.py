@@ -58,3 +58,24 @@ def test_guncel_degil():
     issue = check_bars(CLEAN, expected_last=date(2026, 3, 6))[-1]
     assert issue.kind == "guncel_degil"
     assert "5 işlem günü" in issue.message
+
+
+def test_abd_takvimiyle_denetlenir():
+    from borsa_asistani.core import clock
+
+    # 23 Nisan BIST'te tatil, ABD'de işlem günü: ABD verisinde eksik sayılmamalı, tersi de
+    days = clock.NYSE.trading_days(date(2026, 4, 20), date(2026, 4, 24))
+    bars = validate_bars(
+        pd.DataFrame(
+            {
+                "date": pd.to_datetime(days),
+                "open": 10.0,
+                "high": 11.0,
+                "low": 9.0,
+                "close": [10.0, 10.1, 10.2, 10.3, 10.4],
+                "volume": 100.0,
+            }
+        )
+    )
+    assert check_bars(bars, calendar=clock.NYSE) == []
+    assert "tatil_verisi" in kinds(check_bars(bars))  # BIST takvimiyle bakılırsa

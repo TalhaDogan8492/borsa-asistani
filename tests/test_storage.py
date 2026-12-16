@@ -80,3 +80,48 @@ def test_sql_sorgusu(store):
 
 def test_bos_depoda_sql(store):
     assert store.query("SELECT count(*) AS n FROM bars")["n"].iloc[0] == 0
+
+
+# --- hisse bilgileri (instruments.json) ----------------------------------------------
+
+
+def test_hisse_bilgileri_piyasa_basina(tmp_path):
+    from borsa_asistani.data.models import Instrument
+    from borsa_asistani.storage.instruments import (
+        load_instruments,
+        load_sectors,
+        merge_instruments,
+        save_instruments,
+    )
+
+    save_instruments(tmp_path, {"THYAO": {"sector": "Ulaştırma"}})
+    items = [
+        Instrument("AAPL", "Apple Inc.", Market.US, "USD", "Information Technology"),
+        Instrument("XOM", "Exxon Mobil", Market.US, "USD", ""),
+    ]
+    assert merge_instruments(tmp_path, items, Market.US) == 2
+    assert merge_instruments(tmp_path, items, Market.US) == 0  # değişiklik yok, yazılmaz
+    assert load_sectors(tmp_path) == {"THYAO": "Ulaştırma"}
+    assert load_sectors(tmp_path, Market.US) == {"AAPL": "Information Technology"}
+    assert load_instruments(tmp_path, Market.US)["XOM"] == {"name": "Exxon Mobil"}
+
+
+def test_eski_bicim_bist_sayilir(tmp_path):
+    import json
+
+    from borsa_asistani.storage.instruments import load_sectors, save_instruments
+
+    file = tmp_path / "instruments.json"
+    file.write_text(json.dumps({"THYAO": {"sector": "Ulaştırma"}}), encoding="utf-8")
+    assert load_sectors(tmp_path) == {"THYAO": "Ulaştırma"}
+    assert load_sectors(tmp_path, Market.US) == {}
+    save_instruments(tmp_path, {"AAPL": {"sector": "IT"}}, Market.US)
+    data = json.loads(file.read_text(encoding="utf-8"))
+    assert data == {"BIST": {"THYAO": {"sector": "Ulaştırma"}}, "ABD": {"AAPL": {"sector": "IT"}}}
+
+
+def test_piyasalar_ayri_klasorlerde(store):
+    store.write(Market.US, "AAPL", make_bars(date(2026, 1, 5), date(2026, 1, 9)))
+    assert store.symbols(Market.US) == ["AAPL"]
+    assert store.symbols(Market.BIST) == []
+    assert store.path(Market.US, "AAPL").parent.name == "ABD"

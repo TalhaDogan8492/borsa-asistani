@@ -31,6 +31,7 @@ from borsa_asistani import version_text
 from borsa_asistani.backtest.report import num, pct
 from borsa_asistani.core.config import Settings, get_settings
 from borsa_asistani.core.logger import get_logger
+from borsa_asistani.core.markets import STOCK_MARKETS, Market, spec
 from borsa_asistani.ops.health import heartbeat_problem, lagging_sessions
 from borsa_asistani.portfolio.db import Portfolio, db_path, open_db
 from borsa_asistani.portfolio.manager import list_portfolios
@@ -93,7 +94,7 @@ def make_templates() -> Jinja2Templates:
     templates = Jinja2Templates(directory=HERE / "templates")
     env = templates.env
     env.filters.update(num=num, pct=pct, spct=signed_pct, tone=tone, day=day_text)
-    env.globals.update(version=version_text())
+    env.globals.update(version=version_text(), stock_url=views.stock_url)
     return templates
 
 
@@ -129,6 +130,10 @@ def create_app(
     limiter = limiter or LoginLimiter()
     templates = make_templates()
     reports_dir = settings.data_dir / "reports"
+
+    def sectors_of(market: Market) -> dict[str, str]:
+        return load_sectors(settings.data_dir, market)
+
     session_mark = fingerprint(password_hash) if password_hash else ""
 
     app = FastAPI(title="Borsa Asistanı", docs_url=None, redoc_url=None, openapi_url=None)
@@ -204,7 +209,8 @@ def create_app(
             problems.append(problem)
         try:
             with session_factory() as db:
-                lagging = lagging_sessions(db.scalars(select(Portfolio.last_session)))
+                rows = db.execute(select(Portfolio.market, Portfolio.last_session))
+                lagging = lagging_sessions((market, day) for market, day in rows)
         except SQLAlchemyError:
             log.exception("Sağlık kontrolünde veritabanı okunamadı")
             problems.append("veritabanı okunamadı")
@@ -263,13 +269,12 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse, dependencies=protected)
     def index(request: Request, db: Db):
-        data = views.dashboard(db, store, settings.benchmark)
+        data = views.dashboard(db, store, settings)
         return render(request, "index.html", {**data, "active": "ozet"})
 
     @app.get("/portfoy/{name}", response_class=HTMLResponse, dependencies=protected)
     def portfolio(request: Request, name: str, db: Db):
-        sectors = load_sectors(settings.data_dir)
-        data = views.portfolio_page(db, store, name, settings.benchmark, sectors)
+        data = views.portfolio_page(db, store, name, settings, sectors_of)
         if data is None:
             raise HTTPException(404, f"'{name}' adında portföy yok.")
         return render(request, "portfolio.html", {**data, "active": "ozet"})
@@ -299,16 +304,26 @@ def create_app(
         return render(request, "_orders.html", _orders_context(db, portfoy, durum, hisse))
 
     @app.get("/hisseler", response_class=HTMLResponse, dependencies=protected)
-    def stocks(request: Request):
-        rows = views.stock_list(store, load_sectors(settings.data_dir))
-        return render(request, "stocks.html", {"rows": rows, "active": "hisseler"})
+    def stocks(request: Request, piyasa: str = "BIST"):
+        try:
+            market = spec(piyasa.upper()).market
+        except ValueError:
+            raise HTTPException(404, f"Bilinmeyen piyasa: {piyasa}") from None
+        rows = views.stock_list(store, sectors_of(market), market)
+        tabs = [(spec(m), bool(store.symbols(m))) for m in STOCK_MARKETS]
+        return render(
+            request,
+            "stocks.html",
+            {"rows": rows, "market": spec(market), "tabs": tabs, "active": "hisseler"},
+        )
 
     @app.get("/hisse/{symbol}", response_class=HTMLResponse, dependencies=protected)
-    def stock(request: Request, symbol: str, db: Db):
+    def stock(request: Request, symbol: str, db: Db, piyasa: str | None = None):
         symbol = symbol.upper()
         if symbol != request.path_params["symbol"]:
-            return RedirectResponse(f"/hisse/{quote(symbol)}", status_code=307)
-        data = views.stock_page(db, store, symbol, load_sectors(settings.data_dir))
+            query = f"?piyasa={quote(piyasa)}" if piyasa else ""
+            return RedirectResponse(f"/hisse/{quote(symbol)}{query}", status_code=307)
+        data = views.stock_page(db, store, symbol, sectors_of, piyasa)
         if data is None:
             raise HTTPException(404, f"{symbol} için kayıtlı veri yok.")
         return render(request, "stock.html", {**data, "active": "hisseler"})

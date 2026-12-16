@@ -15,6 +15,7 @@ import pandas as pd
 from borsa_asistani import __version__
 from borsa_asistani.backtest.engine import BacktestResult
 from borsa_asistani.backtest.metrics import Report, drawdown, summarize
+from borsa_asistani.core.markets import spec
 
 
 def pct(value: float, digits: int = 1) -> str:
@@ -53,11 +54,11 @@ def _tile(label: str, value: str, sub: str = "") -> str:
     )
 
 
-def _tiles(report: Report) -> str:
+def _tiles(report: Report, bench_name: str) -> str:
     s, b, t = report.strategy, report.benchmark, report.trades
 
     def vs(value: float) -> str:
-        return f"XU100: {value}" if b else ""
+        return f"{bench_name}: {value}" if b else ""
 
     return "".join(
         [
@@ -71,7 +72,7 @@ def _tiles(report: Report) -> str:
     )
 
 
-def _metrics_table(report: Report) -> str:
+def _metrics_table(report: Report, bench_name: str, currency: str) -> str:
     s, b = report.strategy, report.benchmark
     rows = [
         ("Toplam getiri", pct(s.total_return), pct(b.total_return) if b else "—"),
@@ -85,12 +86,12 @@ def _metrics_table(report: Report) -> str:
         ("Kapanan işlem", num(t.count)),
         ("Açık pozisyon", num(t.open_count)),
         ("Kazanma oranı", pct(t.win_rate, 0)),
-        ("Ortalama kazanç", f"{num(t.avg_win)} TL"),
-        ("Ortalama kayıp", f"{num(t.avg_loss)} TL"),
+        ("Ortalama kazanç", f"{num(t.avg_win)} {currency}"),
+        ("Ortalama kayıp", f"{num(t.avg_loss)} {currency}"),
         ("Kâr faktörü", num(t.profit_factor, 2)),
         ("Ortalama tutma süresi", f"{num(t.avg_days, 1)} gün"),
     ]
-    head = "<tr><th>Ölçüt</th><th>Strateji</th><th>XU100</th></tr>"
+    head = f"<tr><th>Ölçüt</th><th>Strateji</th><th>{_esc(bench_name)}</th></tr>"
     body = "".join(
         f"<tr><td>{_esc(a)}</td><td>{_esc(x)}</td><td>{_esc(y)}</td></tr>" for a, x, y in rows
     )
@@ -111,7 +112,8 @@ def _yearly_table(result: BacktestResult) -> str:
         for year, value in strat.items()
     )
     return (
-        "<table><thead><tr><th>Yıl</th><th>Strateji</th><th>XU100</th><th>Fark</th></tr></thead>"
+        "<table><thead><tr><th>Yıl</th><th>Strateji</th>"
+        f"<th>{_esc(result.benchmark_name or 'Endeks')}</th><th>Fark</th></tr></thead>"
         f"<tbody>{rows}</tbody></table>"
     )
 
@@ -133,9 +135,11 @@ def _trades_table(result: BacktestResult, limit: int = 300) -> str:
         if len(result.trades) > limit
         else ""
     )
+    cfg = result.config
     return (
         "<table class='trades'><thead><tr><th>Hisse</th><th>Alış</th><th>Alış fiyatı</th>"
-        "<th>Satış</th><th>Satış fiyatı</th><th>Lot</th><th>Gün</th><th>Neden</th><th>Kâr/zarar (TL)</th>"
+        f"<th>Satış</th><th>Satış fiyatı</th><th>{cfg.unit.capitalize()}</th><th>Gün</th>"
+        f"<th>Neden</th><th>Kâr/zarar ({cfg.currency})</th>"
         f"<th>Getiri</th></tr></thead><tbody>{rows}</tbody></table>{note}"
     )
 
@@ -153,6 +157,7 @@ def _chart_data(result: BacktestResult) -> str:
         "dates": [d.strftime("%Y-%m-%d") for d in equity.index],
         "equity": series,
         "drawdown": dd,
+        "currency": result.config.currency,
     }
     # </script> kaçışı: veri asla betik etiketini kapatamasın
     return json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
@@ -324,7 +329,7 @@ function lineChart(id, series, opts) {
 }
 
 const render = () => {
-  lineChart('equity-chart', data.equity, {height: 340, log: true, fmt: v => nf0.format(v) + ' TL',
+  lineChart('equity-chart', data.equity, {height: 340, log: true, fmt: v => nf0.format(v) + ' ' + data.currency,
     label: 'Portföy değeri ve endeks, logaritmik ölçek'});
   lineChart('dd-chart', data.drawdown, {height: 200, zeroTop: true, fmt: pctf,
     label: 'Zirveden düşüş'});
@@ -343,6 +348,16 @@ def _legend(result: BacktestResult) -> str:
     return f'<div class="legend">{"".join(items)}</div>'
 
 
+def _entry_note(result: BacktestResult) -> str:
+    if not result.entry_limited:
+        return ""
+    return (
+        f" Endekse dönem içinde giren {result.entry_limited} hisse, giriş gününden önce "
+        "alınmadı; yine de çoğu güçlü yükselişten sonra endekse girdiği için sonuçlar "
+        "iyimser kalabilir."
+    )
+
+
 def _risk_text(cfg) -> str:
     risk = cfg.risk
     parts = [f"en fazla {risk.max_positions} pozisyon"]
@@ -358,6 +373,8 @@ def render_html(result: BacktestResult, title: str | None = None) -> str:
     params = ", ".join(f"{k}={v}" for k, v in result.params.items())
     title = title or f"Backtest: {result.strategy}"
     legend = _legend(result)
+    market = spec(cfg.market)
+    bench_name = result.benchmark_name or "Endeks"
     return f"""<!DOCTYPE html>
 <html lang="tr">
 <head>
@@ -371,13 +388,14 @@ def render_html(result: BacktestResult, title: str | None = None) -> str:
 <h1>{_esc(title)}</h1>
 <p class="subtitle">{report.start} – {report.end} · {len(result.symbols)} hisse ·
 parametreler: {_esc(params)}</p>
-<p class="subtitle">Başlangıç {num(cfg.initial_cash)} TL · {_esc(_risk_text(cfg))} ·
+<p class="subtitle">{_esc(market.title)} · başlangıç {num(cfg.initial_cash)} {cfg.currency} ·
+{_esc(_risk_text(cfg))} ·
 komisyon {pct(cfg.commission_rate, 2)} · kayma {pct(cfg.slippage, 2)} · işlemler sinyalin ertesi
 günü açılışta</p>
-<div class="tiles">{_tiles(report)}</div>
+<div class="tiles">{_tiles(report, bench_name)}</div>
 
 <div class="card">
-<div class="card-title">Portföy değeri (TL, logaritmik ölçek)</div>
+<div class="card-title">Portföy değeri ({cfg.currency}, logaritmik ölçek)</div>
 {legend}
 <div id="equity-chart"></div><div class="tooltip" role="status"></div>
 </div>
@@ -388,7 +406,7 @@ günü açılışta</p>
 </div>
 
 <h2>Özet</h2>
-{_metrics_table(report)}
+{_metrics_table(report, bench_name, cfg.currency)}
 <h2>Yıllık getiriler</h2>
 {_yearly_table(result)}
 <h2>İşlemler</h2>
@@ -397,8 +415,8 @@ günü açılışta</p>
 <h2>Uyarılar</h2>
 <p class="note">Geçmiş performans gelecekteki sonuçları garanti etmez; bu rapor yatırım tavsiyesi
 değildir. Hisse evreni bugünkü endeks bileşenlerinden oluştuğu için sonuçlar hayatta kalma
-yanlılığı içerir (geçmişte endeksten çıkan veya batan şirketler yok). Fiyatlar bölünme/bedelsiz
-için düzeltilmiştir, temettüler dahil değildir. Sharpe oranında risksiz faiz 0 alınmıştır.</p>
+yanlılığı içerir (geçmişte endeksten çıkan veya batan şirketler yok).{_entry_note(result)} Fiyatlar bölünme/bedelsiz
+için düzeltilmiştir, temettüler (kıyaslamada da) dahil değildir. Sharpe oranında risksiz faiz 0 alınmıştır.</p>
 <p class="note">borsa-asistani {__version__} · oluşturulma {datetime.now():%Y-%m-%d %H:%M}</p>
 </div></div>
 <script type="application/json" id="chart-data">{_chart_data(result)}</script>

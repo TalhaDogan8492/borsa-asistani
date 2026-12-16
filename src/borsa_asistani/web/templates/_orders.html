@@ -3,14 +3,14 @@
 <div class="scroll tall">
 <table>
   <thead><tr><th>Plan</th><th>Portföy</th><th>Emir</th><th>Hisse</th><th>Neden</th><th>Durum</th>
-    <th>Gerçekleşme</th><th class="num">Lot</th><th class="num">Fiyat</th><th>Not</th></tr></thead>
+    <th>Gerçekleşme</th><th class="num">Miktar</th><th class="num">Fiyat</th><th>Not</th></tr></thead>
   <tbody>
   {% for name, o in orders %}
   <tr>
     <td>{{ o.plan_date | day }}</td>
     <td>{{ name }}</td>
     <td>{{ side(o) }}</td>
-    <td><a href="/hisse/{{ o.symbol }}">{{ o.symbol }}</a></td>
+    <td><a href="{{ stock_url(o.symbol, o.portfolio.market) }}">{{ o.symbol }}</a></td>
     <td>{{ o.reason }}</td>
     <td><span class="status {{ 'ok' if o.status == 'gerçekleşti' else ('wait' if o.status == 'bekliyor' else 'off') }}">{{ o.status }}</span></td>
     <td>{{ o.fill_date | day if o.fill_date else "—" }}</td>

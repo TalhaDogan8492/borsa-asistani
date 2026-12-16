@@ -4,9 +4,10 @@
 {% block head %}{{ chart_script() }}{% endblock %}
 {% block content %}
 {% set s = snap %}
-<p class="crumb"><a href="/hisseler">Hisseler</a> /</p>
-<h1>{{ symbol }} {% if sector %}<span class="badge">{{ sector }}</span>{% endif %}</h1>
-<p class="lead"><b>{{ s.close | num(2) }}</b>
+<p class="crumb"><a href="/hisseler?piyasa={{ market.market.value | urlencode }}">Hisseler</a> /</p>
+<h1>{{ symbol }} <span class="badge">{{ market.title }}</span>
+  {% if sector %}<span class="badge">{{ sector }}</span>{% endif %}</h1>
+<p class="lead"><b>{{ s.close | num(2) }} {{ market.currency }}</b>
   <span class="{{ s.change | tone }}">{{ s.change | spct }}</span>
   <span class="muted small">· {{ s.day | day }} kapanışı</span></p>
 
@@ -38,7 +39,7 @@
     <h2 class="card-title">Portföylerde</h2>
     {% if holdings %}
     <table>
-      <thead><tr><th>Portföy</th><th class="num">Lot</th><th>Alış</th><th class="num">Değişim</th></tr></thead>
+      <thead><tr><th>Portföy</th><th class="num">{{ market.unit | capitalize }}</th><th>Alış</th><th class="num">Değişim</th></tr></thead>
       <tbody>
       {% for name, pos in holdings %}
       {% set change = pos.mark_price / pos.entry_price - 1 %}
@@ -58,7 +59,7 @@
   <h2 class="card-title">Gerçekleşen emirler</h2>
   <div class="scroll">
   <table>
-    <thead><tr><th>Gün</th><th>Portföy</th><th>Emir</th><th class="num">Lot</th><th class="num">Fiyat</th><th>Neden</th></tr></thead>
+    <thead><tr><th>Gün</th><th>Portföy</th><th>Emir</th><th class="num">{{ market.unit | capitalize }}</th><th class="num">Fiyat</th><th>Neden</th></tr></thead>
     <tbody>
     {% for name, order in fills %}
     <tr><td>{{ order.fill_date | day }}</td><td>{{ name }}</td><td>{{ side(order) }}</td>

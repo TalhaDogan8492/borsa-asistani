@@ -24,3 +24,24 @@ def test_thyao_son_aylar_takvimle_uyumlu():
     assert bars["date"].iloc[-1].date() == expected
     # Tatil takvimi ile gerçek veri uyuşmalı: eksik gün, tatilde veri olmamalı
     assert check_bars(bars, expected_last=expected) == []
+
+
+def test_sp500_listesi():
+    from borsa_asistani.data.us import UsSource
+
+    instruments = UsSource().list_instruments()
+    assert 495 <= len(instruments) <= 510
+    symbols = {i.symbol for i in instruments}
+    assert {"AAPL", "MSFT", "BRK-B"} <= symbols
+    assert all(i.sector for i in instruments)
+
+
+def test_aapl_son_aylar_abd_takvimiyle_uyumlu():
+    from borsa_asistani.data.us import UsSource
+
+    expected = clock.NYSE.last_completed_session()
+    bars = UsSource().fetch_bars("AAPL", start=expected - timedelta(days=90))
+    assert not bars.empty
+    assert bars["date"].iloc[-1].date() == expected
+    issues = check_bars(bars, expected_last=expected, calendar=clock.NYSE)
+    assert [i for i in issues if i.kind in ("eksik_gun", "tatil_verisi", "guncel_degil")] == []

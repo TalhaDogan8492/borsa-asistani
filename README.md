@@ -2,7 +2,9 @@
 
 [![CI](https://github.com/TalhaDogan8492/borsa-asistani/actions/workflows/ci.yml/badge.svg)](https://github.com/TalhaDogan8492/borsa-asistani/actions/workflows/ci.yml)
 
-Borsa İstanbul (BIST) üzerinde sanal cüzdanla (paper trading) çalışan kişisel borsa asistanı.
+Borsa İstanbul (BIST) ve ABD (S&P 500) hisseleri üzerinde sanal cüzdanla (paper trading)
+çalışan kişisel borsa asistanı. TL ve USD portföyleri ayrı tutulur; her piyasa kendi saati,
+tatil takvimi, maliyetleri ve kıyaslama endeksiyle (XU100, SPY) işlenir.
 Sinyaller ve günlük raporlar Telegram'a gelir; portföy ve analizler web panelinde izlenir.
 
 > **Uyarı:** Bu proje eğitim ve kişisel kullanım amaçlıdır. Üretilen sinyaller ve
@@ -28,7 +30,7 @@ uv run pre-commit install    # commit öncesi otomatik denetim
 
 ```bash
 uv run borsa --help     # tüm komutlar
-uv run borsa status     # BIST saati ve seans durumu
+uv run borsa status     # BIST ve ABD saati, seans durumu
 uv run borsa config     # geçerli ayarlar (gizli bilgiler maskelenir)
 ```
 
@@ -41,13 +43,26 @@ uv run borsa data update --full        # kayıtlıyı yok say, tüm geçmişi ba
 uv run borsa data status               # depoda ne var, güncel mi?
 uv run borsa data show THYAO -n 10     # son 10 gün
 uv run borsa data check                # veri kalitesi denetimi
+uv run borsa data update --market ABD  # S&P 500'ün tamamı (~5 dakika); -m ABD de olur
+uv run borsa data show AAPL -m ABD
 ```
 
-Kıyaslama endeksi (varsayılan XU100) de her güncellemede indirilir.
+Veri komutlarının hepsi `--market` (`-m`) alır: `BIST` (varsayılan) veya `ABD`. Piyasanın
+kıyaslama endeksi (XU100, SPY) de her güncellemede indirilir.
 
-Veri `~/borsa_veri/bars/BIST/` altında, hisse başına bir Parquet dosyası olarak durur
-(`BORSA_DATA_DIR` ile değiştirilebilir). Fiyatlar bölünme/bedelsiz için düzeltilmiştir,
-~15 dk gecikmelidir ve yalnızca seansı kesinleşmiş günler kaydedilir.
+Veri `~/borsa_veri/bars/<piyasa>/` altında, hisse başına bir Parquet dosyası olarak durur
+(`BORSA_DATA_DIR` ile değiştirilebilir). Fiyatlar bölünme/bedelsiz için düzeltilmiştir
+(temettü için değil) ve yalnızca seansı kesinleşmiş günler kaydedilir.
+
+| | BIST | ABD |
+| --- | --- | --- |
+| Kaynak | borsapy (~15 dk gecikmeli) | yfinance (Yahoo Finance; resmî olmayan arayüz) |
+| Evren | BIST 100 (`BORSA_BIST_UNIVERSE`) | S&P 500 (liste Wikipedia'dan) |
+| Kıyaslama | XU100 | SPY |
+| Saat / tatiller | İstanbul, 10:00–18:10 | New York, 9:30–16:00 (yarım günler 13:00), NYSE tatilleri |
+| Para birimi, miktar | TL, lot | USD, tam adet |
+| Fiyat adımı (sanal cüzdan) | BIST kademeleri | 0,01 USD |
+| Komisyon / kayma (varsayılan) | %0,15 / %0,1 | %0,1 / %0,05 |
 
 ### Backtest
 
@@ -56,7 +71,12 @@ uv run borsa strategies                              # stratejileri listele
 uv run borsa backtest trend                          # depodaki tüm hisselerle dene
 uv run borsa backtest trend --start 2018-01-01       # tarih aralığı
 uv run borsa backtest donus --max-positions 5 --commission 0.002
+uv run borsa backtest trend -m ABD --start 2015-01-01   # S&P 500, SPY'a karşı
 ```
+
+Piyasanın varsayılanları (başlangıç parası, komisyon, kayma, kıyaslama) ayarlardan gelir.
+ABD'de bir hisse, S&P 500'e girdiği günden önce alınmaz: bugün endekste olan hisseleri
+yükselişlerinden önce almak gerçekçi olmaz (rapor bunu not eder).
 
 Her çalıştırma `~/borsa_veri/reports/` altına grafikli bir HTML rapor yazar
 (`--report yol.html` ile değiştirilebilir, `--no-report` ile kapatılır).
@@ -76,7 +96,17 @@ Stop ile çıkılan hisse 10 işlem günü boyunca yeniden alınmaz.
 her ayarda düşürdü; çıkışı zaten strateji yapıyor. Sektör sınırı 3 ise yıllık getiriyi
 %28,4'ten %33,4'e çıkardı. Bu yüzden stop varsayılan olarak kapalıdır.
 
-> Sonuçlar hayatta kalma yanlılığı içerir: hisse evreni bugünkü BIST 100 bileşenleridir.
+ABD'de aynı strateji (100.000 USD, 10 pozisyon, sektör sınırı 3):
+
+| Dönem | Yıllık getiri | Maks. düşüş | Sharpe | SPY yıllık | SPY maks. düşüş |
+| --- | --- | --- | --- | --- | --- |
+| 2000– | %12,9 | -%62,7 | 0,62 | %6,2 | -%56,5 |
+| 2015– | %20,7 | -%31,3 | 0,82 | %10,9 | -%34,1 |
+| 2020– | %20,4 | -%31,2 | 0,74 | %11,8 | -%34,1 |
+
+> Sonuçlar hayatta kalma yanlılığı içerir: hisse evreni bugünkü BIST 100 / S&P 500
+> bileşenleridir; endeksten çıkarılmış (çoğu zaman kötü giden) şirketler yoktur. Gerçek
+> getiri büyük olasılıkla daha düşüktür.
 
 ### Sanal cüzdan
 
@@ -84,14 +114,23 @@ her ayarda düşürdü; çıkışı zaten strateji yapıyor. Sektör sınırı 3
 uv run borsa data sectors                              # sektör bilgisi (bir kez, birkaç dakika)
 uv run borsa portfolio create trend --strategy trend   # 100.000 TL'lik sanal portföy
 uv run borsa portfolio create donus --strategy donus --cash 50000 --max-positions 5
+uv run borsa portfolio create abd-trend --strategy trend -m ABD   # 100.000 USD
 uv run borsa run                                       # veriyi güncelle ve portföyleri işle
+uv run borsa run -m ABD                                # yalnızca ABD
 uv run borsa portfolio list                            # tüm portföylerin özeti
 uv run borsa portfolio show trend                      # pozisyonlar, bekleyen emirler, işlemler
-uv run borsa scheduler                                 # her işlem günü 18:45'te kendiliğinden çalış
+uv run borsa scheduler                                 # her işlem günü kendiliğinden çalış
 ```
 
 Her akşam kesinleşen kapanış fiyatlarıyla sinyaller üretilir ve emirler planlanır; emirler
-ertesi işlem gününün açılış fiyatından, BIST fiyat adımına yuvarlanarak gerçekleşir.
+ertesi işlem gününün açılış fiyatından, piyasanın fiyat adımına yuvarlanarak gerçekleşir.
+Portföyün piyasası ve para birimi oluşturulurken seçilir, sonra değişmez; TL ve USD
+portföyleri birbirine çevrilmez.
+
+`borsa run` ABD'yi yalnızca ABD verisi veya portföyü varsa işler. `borsa scheduler` (ve
+`borsa bot`) her piyasayı kendi saatinde çalıştırır: BIST İstanbul saatiyle 18:45
+(`BORSA_RUN_AT`), ABD New York saatiyle 17:30 (`BORSA_US_RUN_AT`; Türkiye'de 00:30 ya da
+01:30). Saatler `--at` / `--us-at` ile de verilebilir.
 Program birkaç gün çalışmazsa sonraki `run` kaçırılan günleri sırayla işler.
 Portföyler `~/borsa_veri/portfoy.sqlite` dosyasında durur. Nakit temettüler henüz
 hesaba katılmaz.
@@ -119,8 +158,8 @@ BORSA_TELEGRAM_CHAT_ID=123456789
 
 ```bash
 uv run borsa notify test          # deneme mesajı
-uv run borsa bot                  # komutları dinle + her işlem günü 18:45'te günlük döngü ve rapor
-uv run borsa bot --at 19:00       # farklı saat
+uv run borsa bot                  # komutları dinle + her işlem günü günlük döngü ve rapor
+uv run borsa bot --at 19:00       # farklı BIST saati (--us-at: ABD, New York saati)
 uv run borsa bot --no-schedule    # yalnızca komutlar
 ```
 
@@ -132,14 +171,14 @@ uv run borsa bot --no-schedule    # yalnızca komutlar
 | --- | --- |
 | `/portfoy` (`/portfoy trend`) | Portföy değeri, getirisi, nakit ve pozisyonlar |
 | `/sinyaller` | Son kapanışa göre planlanan, sonraki açılışta uygulanacak emirler |
-| `/hisse THYAO` | Son fiyat, SMA50/200, RSI, ATR, hacim, stratejilerin durumu |
-| `/performans` | Portföy getirisi, aynı dönemde XU100, en büyük düşüş, işlem istatistikleri |
+| `/hisse THYAO`, `/hisse AAPL` | Son fiyat, SMA50/200, RSI, ATR, hacim, stratejilerin durumu |
+| `/performans` | Portföy getirisi, aynı dönemde piyasanın endeksi (XU100/SPY), en büyük düşüş, işlem istatistikleri |
 | `/yardim` | Komut listesi |
 
 Günlük rapor her portföy için değeri ve günlük değişimi, gerçekleşen alış/satışları, kapanan
 işlemlerin kâr/zararını ve sonraki açılışta uygulanacak emirleri içerir. Stop ve bedelsiz
 düzeltmesi gibi olaylar ayrıca "Uyarılar" mesajıyla gelir; gönderilemezse sonraki çalıştırmada
-yeniden denenir.
+yeniden denenir. ABD raporu Türkiye'de gece geldiği için sessiz (bildirim sesi olmadan) gönderilir.
 
 Bot yalnızca `BORSA_TELEGRAM_CHAT_ID`'deki sohbete yanıt verir; başka birinden gelen mesajlar
 yanıtsız kalır ve loglanır. Bot açılınca kısa bir "başladı" mesajı gönderir; programda bir hata
@@ -170,9 +209,9 @@ uv run borsa web --no-auth        # parolasız (yalnızca 127.0.0.1 üzerinde)
 
 | Sayfa | İçerik |
 | --- | --- |
-| Özet | Portföy kartları (değer, günlük/toplam getiri, XU100), getiri grafiği, bekleyen emirler, son olaylar |
-| Portföy | Değer ve XU100 grafiği, düşüş ve işlem istatistikleri, pozisyonlar, kapanan işlemler |
-| Hisseler | Tüm hisseler: son fiyat, günlük ve ~1 aylık değişim; arama ve sıralama |
+| Özet | Portföy kartları (değer, günlük/toplam getiri, piyasanın endeksi), getiri grafiği, bekleyen emirler, son olaylar |
+| Portföy | Değer ve endeks (XU100/SPY) grafiği, düşüş ve işlem istatistikleri, pozisyonlar, kapanan işlemler |
+| Hisseler | Piyasa sekmeleri (BIST, ABD); son fiyat, günlük ve ~1 aylık değişim; arama ve sıralama |
 | Hisse | Mum grafiği, SMA50/200, hacim, portföy işlemleri; indikatörler ve strateji durumu |
 | Sinyaller | Tüm emirlerin geçmişi; portföy, durum ve hisseye göre süzme |
 | Backtest | `borsa backtest` ile üretilen HTML raporlar |
@@ -191,7 +230,7 @@ portföy son işlem gününü işlememişse veya (sunucuda) bot durmuşsa `503` 
 ### Yedekleme
 
 Portföy veritabanı ve sektör listesi `<veri>/yedekler/borsa-TARİH.zip` dosyasına yedeklenir.
-`borsa bot` ve `borsa scheduler` her işlem günü döngüden sonra kendiliğinden yedek alır;
+`borsa bot` ve `borsa scheduler` her günlük döngüden sonra (ABD etkinse günde iki kez) yedek alır;
 son 14 yedek saklanır (`BORSA_BACKUP_KEEP`). `BORSA_BACKUP_TELEGRAM=true` ile her yedek
 Telegram'a da sessizce gönderilir.
 
@@ -240,8 +279,8 @@ CI (lint + test) geçmeden birleştirme yapılmaz.
 
 | Klasör | Görevi |
 | --- | --- |
-| `src/borsa_asistani/core` | Ayarlar, loglama, BIST saati ve tatil takvimi |
-| `src/borsa_asistani/data` | Veri modeli, BIST adaptörü, güncelleyici, kalite kontrolleri |
+| `src/borsa_asistani/core` | Ayarlar, loglama, piyasa tanımları, BIST ve NYSE saati/tatil takvimi |
+| `src/borsa_asistani/data` | Veri modeli, BIST (borsapy) ve ABD (yfinance) adaptörleri, güncelleyici, kalite kontrolleri |
 | `src/borsa_asistani/storage` | Parquet + DuckDB fiyat deposu, hisse/sektör bilgisi |
 | `src/borsa_asistani/analysis` | Teknik indikatörler (SMA, EMA, RSI, MACD, ATR...) |
 | `src/borsa_asistani/strategies` | Strateji arayüzü, trend takibi, ortalamaya dönüş |

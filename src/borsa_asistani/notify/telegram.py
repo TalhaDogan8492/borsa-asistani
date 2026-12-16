@@ -3,9 +3,10 @@
 Bot yalnızca ayarlardaki sohbet kimliğine (`BORSA_TELEGRAM_CHAT_ID`) yanıt
 verir; başka birinden gelen mesajlar yanıtsız bırakılır ve loglanır.
 
-`borsa bot` aynı süreçte hem komutları dinler hem de her işlem günü akşamı
-günlük döngüyü çalıştırıp raporu gönderir, ardından yedek alır. Programdaki
-hatalar (ERROR logları) da Telegram'a uyarı olarak gider.
+`borsa bot` aynı süreçte hem komutları dinler hem de her piyasanın işlem günü
+akşamı (piyasanın kendi saatiyle) günlük döngüyü çalıştırıp raporu gönderir,
+ardından yedek alır. ABD raporu Türkiye'de gece geldiği için sessiz gönderilir.
+Programdaki hatalar (ERROR logları) da Telegram'a uyarı olarak gider.
 """
 
 import asyncio
@@ -37,12 +38,13 @@ from borsa_asistani import version_text
 from borsa_asistani.core import clock
 from borsa_asistani.core.config import Settings
 from borsa_asistani.core.logger import ROOT_LOGGER, get_logger
-from borsa_asistani.data.models import Market
+from borsa_asistani.core.markets import STOCK_MARKETS, Market, spec
 from borsa_asistani.notify import messages
 from borsa_asistani.ops.backup import create_backup
 from borsa_asistani.ops.health import BEAT_INTERVAL, beat
 from borsa_asistani.portfolio.manager import (
     SessionReport,
+    active_markets,
     get_portfolio,
     list_portfolios,
     unnotified_events,
@@ -52,13 +54,14 @@ from borsa_asistani.storage.instruments import load_sectors
 
 log = get_logger(__name__)
 
-SYMBOL_PATTERN = re.compile(r"^[A-Z0-9]{2,10}$")
+#: BIST: THYAO; ABD: F, BRK-B
+SYMBOL_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9.-]{0,9}$")
 
 COMMANDS = [
     ("portfoy", "Portföylerin değeri ve pozisyonları"),
     ("sinyaller", "Sonraki açılışta uygulanacak emirler"),
-    ("hisse", "Hisse durumu, ör. /hisse THYAO"),
-    ("performans", "Portföy getirisi ve XU100 karşılaştırması"),
+    ("hisse", "Hisse durumu, ör. /hisse THYAO veya /hisse AAPL"),
+    ("performans", "Portföy getirisi ve endeks karşılaştırması"),
     ("yardim", "Komut listesi"),
 ]
 
@@ -123,7 +126,9 @@ class TelegramSender:
             )
 
 
-async def deliver(sender: TelegramSender, db: Session, reports: Sequence[SessionReport]) -> int:
+async def deliver(
+    sender: TelegramSender, db: Session, reports: Sequence[SessionReport], silent: bool = False
+) -> int:
     """Günlük raporu ve bekleyen uyarıları gönderir; gönderilen mesaj sayısını döndürür.
 
     Uyarılar yalnızca başarıyla gönderildikten sonra `notified=True` yapılır;
@@ -131,12 +136,12 @@ async def deliver(sender: TelegramSender, db: Session, reports: Sequence[Session
     """
     sent = 0
     for text in messages.daily_report(reports):
-        await sender.send(text)
+        await sender.send(text, silent=silent)
         sent += 1
     events = unnotified_events(db)
     text = messages.alerts((event.portfolio.name, event) for event in events)
     if text:
-        await sender.send(text)
+        await sender.send(text, silent=silent)
         for event in events:
             event.notified = True
         db.commit()
@@ -262,8 +267,9 @@ class BotServices:
     open_db: Callable[[], Session]
     store: BarStore
     settings: Settings
-    #: Günlük döngü: veriyi güncelleyip portföyleri işler (eşzamanlı, uzun sürebilir)
-    cycle: Callable[[], list[SessionReport]] | None = None
+    #: Günlük döngü: `cycle(market=...)` o piyasanın verisini güncelleyip portföylerini
+    #: işler (eşzamanlı, uzun sürebilir)
+    cycle: Callable[..., list[SessionReport]] | None = None
 
 
 class Commands:
@@ -287,31 +293,42 @@ class Commands:
 
     def hisse(self, args: Sequence[str]) -> list[str]:
         if not args:
-            return ["Kullanım: /hisse THYAO"]
+            return ["Kullanım: /hisse THYAO veya /hisse AAPL"]
         symbol = args[0].upper().removeprefix("#")
         if not SYMBOL_PATTERN.match(symbol):
             return ["Geçersiz hisse kodu. Örnek: /hisse THYAO"]
-        bars = self.services.store.read(Market.BIST, symbol)
-        if bars.empty:
+        store = self.services.store
+        # Aynı kod iki piyasada olabilir; önce BIST
+        market = next((m for m in STOCK_MARKETS if store.exists(m, symbol)), None)
+        bars = store.read(market, symbol) if market is not None else None
+        if market is None or bars is None or bars.empty:
             return [f"<b>{symbol}</b> için kayıtlı veri yok (takip edilen endekste olmayabilir)."]
         with self.services.open_db() as db:
             holdings = [
                 (p.name, pos.mark_price / pos.entry_price - 1)
-                for p in list_portfolios(db)
+                for p in list_portfolios(db, market)
                 for pos in p.positions
                 if pos.symbol == symbol
             ]
-        sector = load_sectors(self.services.settings.data_dir).get(symbol)
-        return [messages.stock_text(symbol, bars, sector, holdings)]
+        sector = load_sectors(self.services.settings.data_dir, market).get(symbol)
+        return [messages.stock_text(symbol, bars, sector, holdings, market)]
 
     def performans(self, args: Sequence[str]) -> list[str]:
-        name = self.services.settings.benchmark
-        benchmark = self.services.store.read(Market.INDEX, name)
+        settings = self.services.settings
+        benchmarks = {}
         with self.services.open_db() as db:
             portfolios = list_portfolios(db)
             if not portfolios:
                 return ["Henüz portföy yok."]
-            return [messages.performance_text(p, benchmark, name) for p in portfolios]
+            texts = []
+            for p in portfolios:
+                market = Market(p.market)
+                if market not in benchmarks:
+                    name = settings.market_config(market).benchmark
+                    benchmarks[market] = (name, self.services.store.read(Market.INDEX, name))
+                name, bars = benchmarks[market]
+                texts.append(messages.performance_text(p, bars, name))
+            return texts
 
     def yardim(self, args: Sequence[str]) -> list[str]:
         return [messages.HELP]
@@ -361,31 +378,49 @@ def make_heartbeat_job(data_dir: Path):
     return job
 
 
-def make_daily_job(services: BotServices, chat_id: int):
-    """Her işlem günü akşamı: günlük döngü → rapor ve uyarılar → yedek."""
+def market_is_active(services: BotServices, market: Market) -> bool:
+    """BIST her zaman; diğer piyasalar yalnızca verisi veya portföyü varsa işlenir."""
+    if market is Market.BIST:
+        return True
+    with services.open_db() as db:
+        return market in active_markets(services.store, db)
+
+
+def make_daily_job(
+    services: BotServices, chat_id: int, market: Market = Market.BIST, silent: bool = False
+):
+    """Piyasanın her işlem günü akşamı: günlük döngü → rapor ve uyarılar → yedek."""
+    info = spec(market)
 
     async def job(context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not clock.is_trading_day(clock.today()):
-            log.info("%s: borsa kapalı, günlük döngü atlandı", clock.today())
+        today = info.calendar.today()
+        if not info.calendar.is_trading_day(today):
+            log.info("%s: %s kapalı, günlük döngü atlandı", today, info.title)
             return
-        sender = TelegramSender(context.bot, chat_id)
         if services.cycle is None:
             return
+        if not await asyncio.to_thread(market_is_active, services, market):
+            log.info("%s: veri veya portföy yok, günlük döngü atlandı", info.title)
+            return
+        sender = TelegramSender(context.bot, chat_id)
         try:
-            reports = await asyncio.to_thread(services.cycle)
+            reports = await asyncio.to_thread(services.cycle, market=market)
         except Exception as exc:
-            log.exception("Günlük döngü başarısız", extra={"alert": False})
+            log.exception("%s: günlük döngü başarısız", info.title, extra={"alert": False})
             await sender.send(
-                f"❗ Günlük döngü başarısız: {messages.esc(type(exc).__name__)}: "
-                f"{messages.esc(exc)}"
+                f"❗ {messages.esc(info.title)}: günlük döngü başarısız: "
+                f"{messages.esc(type(exc).__name__)}: {messages.esc(exc)}",
+                silent=silent,
             )
             return
         if not reports:
             await sender.send(
-                "ℹ️ Bugün işlenecek yeni gün yok (veri henüz inmemiş olabilir; loglara bakın)."
+                f"ℹ️ {messages.esc(info.title)}: bugün işlenecek yeni gün yok "
+                "(veri henüz inmemiş olabilir; loglara bakın).",
+                silent=silent,
             )
         with services.open_db() as db:
-            await deliver(sender, db, reports)
+            await deliver(sender, db, reports, silent=silent)
         await backup_and_send(services.settings, sender)
 
     return job
@@ -397,10 +432,13 @@ def build_application(
     services: BotServices,
     at: time | None = None,
     *,
+    us_at: time | None = None,
     alerts: bool = True,
 ) -> Application:
-    """Komutları, kalp atışını ve (verilirse) `at` saatindeki günlük işi kurulmuş bot.
+    """Komutları, kalp atışını ve günlük işleri kurulmuş bot.
 
+    `at` (İstanbul saati) BIST'in, `us_at` (New York saati) ABD'nin günlük işidir;
+    verilmeyen iş kurulmaz. ABD raporu Türkiye'de gece geldiği için sessiz gider.
     `alerts=True` ise bot açılınca kısa bir "başladı" mesajı gönderir ve
     programdaki hataları Telegram'a uyarı olarak iletir.
     """
@@ -414,7 +452,7 @@ def build_application(
         handler = TelegramAlertHandler(sender, asyncio.get_running_loop())
         root.addHandler(handler)
         application.bot_data["alert_handler"] = handler
-        schedule = "Günlük döngü kapalı." if at is None else f"Günlük döngü hafta içi {at:%H:%M}."
+        schedule = schedule_text(at, us_at)
         try:
             await sender.send(messages.startup_text(version_text(), schedule), silent=True)
         except TelegramError as exc:
@@ -441,11 +479,29 @@ def build_application(
     application.add_handler(CommandHandler(["start", "help"], _command_handler(commands.yardim)))
     application.add_handler(MessageHandler(filters.COMMAND, _unknown))
     application.add_error_handler(_on_error)
+    weekdays = (1, 2, 3, 4, 5)  # python-telegram-bot: 0 = pazar
     if at is not None:
         application.job_queue.run_daily(
-            make_daily_job(services, chat_id),
+            make_daily_job(services, chat_id, Market.BIST),
             time=at.replace(tzinfo=clock.BIST_TZ),
-            days=(1, 2, 3, 4, 5),  # python-telegram-bot: 0 = pazar
+            days=weekdays,
             name="gunluk-dongu",
         )
+    if us_at is not None:
+        application.job_queue.run_daily(
+            make_daily_job(services, chat_id, Market.US, silent=True),
+            time=us_at.replace(tzinfo=clock.NYSE_TZ),
+            days=weekdays,
+            name="gunluk-dongu-abd",
+        )
     return application
+
+
+def schedule_text(at: time | None, us_at: time | None) -> str:
+    """Başlangıç mesajı ve konsol için günlük işlerin saatleri."""
+    parts = []
+    if at is not None:
+        parts.append(f"BIST hafta içi {at:%H:%M} (İstanbul)")
+    if us_at is not None:
+        parts.append(f"ABD hafta içi {us_at:%H:%M} (New York, veri varsa)")
+    return "Günlük döngü: " + "; ".join(parts) + "." if parts else "Günlük döngü kapalı."

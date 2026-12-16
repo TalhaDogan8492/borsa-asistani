@@ -9,9 +9,15 @@ from borsa_asistani.core import clock
 from borsa_asistani.data.models import Instrument, Market, validate_bars
 
 
-def make_bars(start: date, end: date, first_close: float = 100.0, step: float = 1.0):
-    """`start`-`end` arasındaki her işlem günü için düzgün, geçerli fiyatlar."""
-    days = clock.trading_days(start, end)
+def make_bars(
+    start: date,
+    end: date,
+    first_close: float = 100.0,
+    step: float = 1.0,
+    calendar: clock.TradingCalendar = clock.BIST,
+):
+    """`start`-`end` arasındaki her işlem günü (verilen takvimde) için düzgün, geçerli fiyatlar."""
+    days = calendar.trading_days(start, end)
     closes = [first_close + i * step for i in range(len(days))]
     return validate_bars(
         pd.DataFrame(
@@ -27,9 +33,16 @@ def make_bars(start: date, end: date, first_close: float = 100.0, step: float = 
     )
 
 
-def wave_bars(start: date, end: date, base: float = 100.0, period: float = 60.0, phase=0.0):
+def wave_bars(
+    start: date,
+    end: date,
+    base: float = 100.0,
+    period: float = 60.0,
+    phase=0.0,
+    calendar: clock.TradingCalendar = clock.BIST,
+):
     """Yükselen bir trend üzerinde dalgalanan fiyatlar (stratejiler alıp satsın diye)."""
-    days = clock.trading_days(start, end)
+    days = calendar.trading_days(start, end)
     closes = [
         base + 0.05 * i + base * 0.15 * math.sin(2 * math.pi * i / period + phase)
         for i in range(len(days))

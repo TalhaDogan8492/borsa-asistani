@@ -8,15 +8,44 @@ Ayarlar şu sırayla okunur (öncekiler sonrakileri ezer):
 Gizli bilgiler (`SecretStr`) loglara ve ekrana yazdırıldığında `**********` görünür.
 """
 
+import re
+from dataclasses import dataclass
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr
+from pydantic import AfterValidator, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from borsa_asistani.core.markets import Market
+
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
+
+
+def _clock_time(value: str) -> str:
+    if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", value.strip()):
+        raise ValueError("saat SS:DD biçiminde olmalı, ör. 18:45")
+    return value.strip()
+
+
+ClockTime = Annotated[str, AfterValidator(_clock_time)]
+
+
+@dataclass(frozen=True, slots=True)
+class MarketConfig:
+    """Bir piyasanın ayara bağlı değerleri (bkz. `Settings.market_config`)."""
+
+    market: Market
+    #: Takip edilen hisseleri belirleyen liste/endeks
+    universe: str
+    #: Kıyaslama serisi
+    benchmark: str
+    initial_cash: float
+    commission_rate: float
+    slippage: float
+    #: Günlük döngünün saati, piyasanın yerel saatiyle (SS:DD)
+    run_at: str
 
 
 class Settings(BaseSettings):
@@ -33,17 +62,38 @@ class Settings(BaseSettings):
     )
     log_level: LogLevel = "INFO"
     initial_cash: Decimal = Field(
-        default=Decimal("100000"), gt=0, description="Sanal cüzdan başlangıç bakiyesi (TL)"
+        default=Decimal("100000"), gt=0, description="BIST sanal cüzdanı başlangıç bakiyesi (TL)"
     )
     bist_universe: str = Field(
         default="XU100", description="Takip edilen hisseleri belirleyen endeks"
     )
-    benchmark: str = Field(default="XU100", description="Kıyaslama endeksi")
+    benchmark: str = Field(default="XU100", description="BIST kıyaslama endeksi")
     commission_rate: float = Field(
         default=0.0015, ge=0, lt=0.1, description="Alış ve satışta ayrı ayrı komisyon (BSMV dahil)"
     )
     slippage: float = Field(
         default=0.001, ge=0, lt=0.1, description="Açılış fiyatına göre aleyhte kayma oranı"
+    )
+    us_universe: Literal["SP500"] = Field(
+        default="SP500", description="ABD'de takip edilen hisseler (S&P 500)"
+    )
+    us_benchmark: str = Field(default="SPY", description="ABD kıyaslama serisi")
+    #: 10 pozisyonda hisse başına ~10.000 USD: tam adet alındığı için daha az sermayede
+    #: fiyatı 1.000 USD'yi aşan hisseler (S&P 500'de ~13 tane) hiç alınamıyor
+    us_initial_cash: Decimal = Field(
+        default=Decimal("100000"), gt=0, description="ABD sanal cüzdanı başlangıç bakiyesi (USD)"
+    )
+    us_commission_rate: float = Field(
+        default=0.001, ge=0, lt=0.1, description="ABD'de alış ve satışta ayrı ayrı komisyon"
+    )
+    us_slippage: float = Field(
+        default=0.0005, ge=0, lt=0.1, description="ABD'de açılış fiyatına göre aleyhte kayma"
+    )
+    run_at: ClockTime = Field(
+        default="18:45", description="BIST günlük döngü saati (İstanbul, SS:DD)"
+    )
+    us_run_at: ClockTime = Field(
+        default="17:30", description="ABD günlük döngü saati (New York, SS:DD)"
     )
     request_interval: float = Field(
         default=0.5, ge=0, description="Veri kaynağına iki istek arasındaki en kısa süre (sn)"
@@ -77,6 +127,30 @@ class Settings(BaseSettings):
     @property
     def log_dir(self) -> Path:
         return self.data_dir / "logs"
+
+    def market_config(self, market: Market) -> MarketConfig:
+        """Piyasanın evren, kıyaslama, maliyet, nakit ve saat ayarları."""
+        if market is Market.US:
+            return MarketConfig(
+                market=market,
+                universe=self.us_universe,
+                benchmark=self.us_benchmark,
+                initial_cash=float(self.us_initial_cash),
+                commission_rate=self.us_commission_rate,
+                slippage=self.us_slippage,
+                run_at=self.us_run_at,
+            )
+        if market is Market.BIST:
+            return MarketConfig(
+                market=market,
+                universe=self.bist_universe,
+                benchmark=self.benchmark,
+                initial_cash=float(self.initial_cash),
+                commission_rate=self.commission_rate,
+                slippage=self.slippage,
+                run_at=self.run_at,
+            )
+        raise ValueError(f"Hisse piyasası değil: {market}")
 
 
 @lru_cache

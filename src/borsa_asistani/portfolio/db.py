@@ -8,14 +8,20 @@ Tablolar:
 - `snapshots`: her işlem günü kapanışındaki portföy değeri
 - `events`: önemli olaylar (stop, bedelsiz düzeltmesi...) — bildirimler için
 
-Birden çok portföy aynı anda tutulabilir (ör. her strateji için bir tane).
+Birden çok portföy aynı anda tutulabilir (ör. her strateji veya piyasa için bir
+tane). Her portföy tek bir piyasada işlem yapar; tutarları o piyasanın para
+birimindedir (BIST → TL, ABD → USD).
+
+Eski sürümlerin veritabanı açılırken eksik sütunlar eklenir (bkz. `upgrade_schema`).
 """
 
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from sqlalchemy import JSON, ForeignKey, String, UniqueConstraint, create_engine
+from sqlalchemy import JSON, Engine, ForeignKey, String, UniqueConstraint, create_engine, inspect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
+
+from borsa_asistani.core.markets import Market, MarketSpec, spec
 
 
 def _now() -> datetime:
@@ -42,6 +48,8 @@ class Portfolio(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(50), unique=True)
+    #: Piyasa (`Market` değeri: BIST, ABD)
+    market: Mapped[str] = mapped_column(String(10), default=Market.BIST.value)
     strategy: Mapped[str] = mapped_column(String(50))
     strategy_params: Mapped[dict] = mapped_column(JSON, default=dict)
     risk: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -49,7 +57,7 @@ class Portfolio(Base):
     cash: Mapped[float]
     commission_rate: Mapped[float]
     slippage: Mapped[float]
-    #: Fiyatlar BIST fiyat adımına yuvarlansın mı (canlı fiyatlarla: evet)
+    #: Fiyatlar piyasanın fiyat adımına yuvarlansın mı (canlı fiyatlarla: evet)
     use_ticks: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = mapped_column(default=_now)
     #: İşlenen ilk ve son işlem günü
@@ -75,6 +83,15 @@ class Portfolio(Base):
     @property
     def pending_orders(self) -> list["Order"]:
         return [o for o in self.orders if o.status == OrderStatus.PENDING]
+
+    @property
+    def market_spec(self) -> MarketSpec:
+        """Piyasanın özellikleri (para birimi, takvim...)."""
+        return spec(self.market or Market.BIST)
+
+    @property
+    def currency(self) -> str:
+        return self.market_spec.currency
 
 
 class Position(Base):
@@ -176,9 +193,31 @@ def db_path(data_dir: Path) -> Path:
     return Path(data_dir) / "portfoy.sqlite"
 
 
+#: Sonradan eklenen sütunlar: (tablo, sütun, SQLite tanımı)
+ADDED_COLUMNS = [
+    ("portfolios", "market", "VARCHAR(10) NOT NULL DEFAULT 'BIST'"),
+]
+
+
+def upgrade_schema(engine: Engine) -> list[str]:
+    """Eski veritabanına eksik sütunları ekler; eklenenleri döndürür.
+
+    Mevcut satırlar varsayılan değeri alır (ör. eski portföyler BIST portföyüdür).
+    """
+    inspector = inspect(engine)
+    added = []
+    with engine.begin() as con:
+        for table, column, definition in ADDED_COLUMNS:
+            if column not in {c["name"] for c in inspector.get_columns(table)}:
+                con.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+                added.append(f"{table}.{column}")
+    return added
+
+
 def open_db(path: Path) -> sessionmaker:
-    """Veritabanını açar (yoksa oluşturur) ve oturum üreticisini döndürür."""
+    """Veritabanını açar (yoksa oluşturur, eskiyse yükseltir); oturum üreticisini döndürür."""
     path.parent.mkdir(parents=True, exist_ok=True)
     engine = create_engine(f"sqlite:///{path.as_posix()}")
     Base.metadata.create_all(engine)
+    upgrade_schema(engine)
     return sessionmaker(engine, expire_on_commit=False)

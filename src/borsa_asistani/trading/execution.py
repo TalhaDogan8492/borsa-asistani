@@ -1,15 +1,18 @@
 """Emir gerçekleşme kuralları (fiyat, lot, komisyon, stop).
 
 Tüm fiyatlar aleyhimize hesaplanır: alış açılışın `slippage` kadar üstünden,
-satış altından gerçekleşir. `use_ticks=True` ise fiyat BIST fiyat adımına
+satış altından gerçekleşir. `use_ticks=True` ise fiyat piyasanın fiyat adımına
 yuvarlanır; bu yalnızca gerçek (düzeltilmemiş) fiyatlarla anlamlıdır, yani
 sanal cüzdanda açılır, geçmiş veriyle çalışan backtest'te kapalıdır.
+
+Miktar her iki piyasada da tam sayıdır (BIST'te lot, ABD'de adet; kesirli hisse yok).
 """
 
 import math
 from dataclasses import dataclass
 
-from borsa_asistani.backtest.bist_rules import round_to_tick
+from borsa_asistani.core.markets import Market
+from borsa_asistani.trading.ticks import round_to_tick
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,6 +20,8 @@ class Costs:
     commission_rate: float = 0.0015
     slippage: float = 0.001
     use_ticks: bool = False
+    #: Fiyat adımı kuralının piyasası
+    market: Market = Market.BIST
 
 
 def can_trade(open_: float, high: float, low: float) -> bool:
@@ -28,16 +33,16 @@ def can_trade(open_: float, high: float, low: float) -> bool:
 
 def buy_price(open_: float, costs: Costs) -> float:
     price = open_ * (1 + costs.slippage)
-    return round_to_tick(price, up=True) if costs.use_ticks else price
+    return round_to_tick(price, up=True, market=costs.market) if costs.use_ticks else price
 
 
 def sell_price(reference: float, costs: Costs) -> float:
     price = reference * (1 - costs.slippage)
-    return round_to_tick(price, up=False) if costs.use_ticks else price
+    return round_to_tick(price, up=False, market=costs.market) if costs.use_ticks else price
 
 
 def shares_for(budget: float, cash: float, price: float, costs: Costs) -> int:
-    """Bütçe ve nakitle alınabilecek tam lot sayısı (komisyon dahil)."""
+    """Bütçe ve nakitle alınabilecek tam lot/adet sayısı (komisyon dahil)."""
     if price <= 0:
         return 0
     return max(0, math.floor(min(budget, cash) / (price * (1 + costs.commission_rate))))

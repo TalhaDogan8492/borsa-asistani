@@ -5,9 +5,10 @@ verilecek sözlükleri ve grafik verisini (JSON'a uygun listeler) hazırlar;
 hiçbir şey yazmaz.
 """
 
+import contextlib
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -18,7 +19,8 @@ from sqlalchemy.orm import Session
 
 from borsa_asistani.analysis.indicators import sma
 from borsa_asistani.analysis.snapshot import snapshot
-from borsa_asistani.data.models import Market
+from borsa_asistani.core.config import Settings
+from borsa_asistani.core.markets import STOCK_MARKETS, Market, spec
 from borsa_asistani.portfolio.db import Event, Order, OrderSide, OrderStatus, Portfolio
 from borsa_asistani.portfolio.manager import get_portfolio, list_portfolios
 from borsa_asistani.portfolio.stats import (
@@ -29,7 +31,8 @@ from borsa_asistani.portfolio.stats import (
 )
 from borsa_asistani.storage.bars import BarStore
 
-SYMBOL_PATTERN = re.compile(r"^[A-Z0-9]{2,10}$")
+#: BIST: THYAO; ABD: F, BRK-B
+SYMBOL_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9.-]{0,9}$")
 REPORT_PATTERN = re.compile(r"^[\w.-]+\.html$")
 ORDER_LIMIT = 300
 
@@ -50,33 +53,55 @@ def _points(series: pd.Series, scale: float = 1.0, shift: float = 0.0) -> list[d
 # --- özet ve portföy ---------------------------------------------------------------
 
 
-def dashboard(db: Session, store: BarStore, benchmark_name: str) -> dict:
+def stock_url(symbol: str, market: Market | str = Market.BIST) -> str:
+    """Hisse sayfasının adresi (BIST dışı piyasalarda piyasa da belirtilir)."""
+    url = f"/hisse/{symbol}"
+    return url if Market(market) is Market.BIST else f"{url}?piyasa={Market(market).value}"
+
+
+def find_market(store: BarStore, symbol: str, preferred: str | None = None) -> Market | None:
+    """Hissenin verisinin bulunduğu piyasa (önce `preferred`, sonra BIST, ABD)."""
+    order = list(STOCK_MARKETS)
+    if preferred is not None:
+        with contextlib.suppress(ValueError):  # bilinmeyen piyasa: varsayılan sıra
+            order.insert(0, spec(preferred.upper()).market)
+    return next((m for m in order if store.exists(m, symbol)), None)
+
+
+def dashboard(db: Session, store: BarStore, settings: Settings) -> dict:
     portfolios = list_portfolios(db)
-    benchmark = store.read(Market.INDEX, benchmark_name)
-    cards = [{"portfolio": p, "stats": portfolio_stats(p, benchmark)} for p in portfolios]
+    benchmarks = {}
+    for market in {Market(p.market) for p in portfolios}:
+        name = settings.market_config(market).benchmark
+        benchmarks[market] = (name, store.read(Market.INDEX, name))
+    cards = []
+    for p in portfolios:
+        name, bars = benchmarks[Market(p.market)]
+        cards.append({"portfolio": p, "stats": portfolio_stats(p, bars), "benchmark": name})
 
     series = []
     for p in portfolios:
         curve = equity_curve(p)
         if len(curve):
             series.append({"name": p.name, "points": _points(curve / p.initial_cash - 1, 100)})
-    bench_points: list[dict] = []
-    started = [p.first_session for p in portfolios if p.first_session]
-    ended = [p.last_session for p in portfolios if p.last_session]
-    closes = benchmark_closes(benchmark)
-    if started and ended and not closes.empty:
-        scaled = scaled_benchmark(closes, min(started), max(ended), 1.0)
-        bench_points = _points(scaled - 1, 100)
+    bench_series = []
+    for market in STOCK_MARKETS:
+        mine = [p for p in portfolios if p.market == market.value]
+        started = [p.first_session for p in mine if p.first_session]
+        ended = [p.last_session for p in mine if p.last_session]
+        if market not in benchmarks or not started or not ended:
+            continue
+        name, bars = benchmarks[market]
+        closes = benchmark_closes(bars)
+        if not closes.empty:
+            scaled = scaled_benchmark(closes, min(started), max(ended), 1.0)
+            bench_series.append({"name": name, "points": _points(scaled - 1, 100)})
 
     events = list(db.scalars(select(Event).order_by(Event.id.desc()).limit(10)))
-    pending = [(p.name, order) for p in portfolios for order in p.pending_orders]
+    pending = [(p, order) for p in portfolios for order in p.pending_orders]
     return {
         "cards": cards,
-        "chart": {
-            "kind": "returns",
-            "series": series,
-            "benchmark": {"name": benchmark_name, "points": bench_points},
-        },
+        "chart": {"kind": "returns", "series": series, "benchmarks": bench_series},
         "events": [(event.portfolio.name, event) for event in events],
         "pending": pending,
     }
@@ -100,12 +125,15 @@ def portfolio_page(
     db: Session,
     store: BarStore,
     name: str,
-    benchmark_name: str,
-    sectors: Mapping[str, str],
+    settings: Settings,
+    sectors_of: Callable[[Market], Mapping[str, str]],
 ) -> dict | None:
     portfolio = get_portfolio(db, name)
     if portfolio is None:
         return None
+    market = Market(portfolio.market)
+    sectors = sectors_of(market)
+    benchmark_name = settings.market_config(market).benchmark
     benchmark = store.read(Market.INDEX, benchmark_name)
     stats = portfolio_stats(portfolio, benchmark)
     curve = equity_curve(portfolio)
@@ -134,6 +162,7 @@ def portfolio_page(
     return {
         "portfolio": portfolio,
         "stats": stats,
+        "benchmark": benchmark_name,
         "positions": rows,
         "pending": portfolio.pending_orders,
         "trades": list(reversed(portfolio.trades)),
@@ -141,7 +170,7 @@ def portfolio_page(
         "chart": {
             "kind": "equity",
             "series": [{"name": portfolio.name, "points": _points(curve)}],
-            "benchmark": {"name": benchmark_name, "points": bench_points},
+            "benchmarks": [{"name": benchmark_name, "points": bench_points}],
         },
     }
 
@@ -173,14 +202,17 @@ ORDER_STATUSES = [OrderStatus.PENDING, OrderStatus.FILLED, OrderStatus.CANCELLED
 # --- hisseler -------------------------------------------------------------------------
 
 
-def stock_list(store: BarStore, sectors: Mapping[str, str]) -> list[dict]:
-    """Depodaki hisselerin son fiyatı, günlük ve ~1 aylık (21 işlem günü) değişimi."""
+def stock_list(
+    store: BarStore, sectors: Mapping[str, str], market: Market = Market.BIST
+) -> list[dict]:
+    """Piyasanın hisselerinin son fiyatı, günlük ve ~1 aylık (21 işlem günü) değişimi."""
+    market = spec(market).market  # yalnızca bilinen piyasa adı sorguya girer
     frame = store.query(
-        """
+        f"""
         WITH ranked AS (
             SELECT symbol, date, close,
                    row_number() OVER (PARTITION BY symbol ORDER BY date DESC) AS n
-            FROM bars WHERE market = 'BIST'
+            FROM bars WHERE market = '{market.value}'
         )
         SELECT symbol,
                max(date) FILTER (WHERE n = 1) AS last_date,
@@ -196,6 +228,7 @@ def stock_list(store: BarStore, sectors: Mapping[str, str]) -> list[dict]:
         rows.append(
             {
                 "symbol": row.symbol,
+                "url": stock_url(row.symbol, market),
                 "sector": sectors.get(row.symbol),
                 "day": pd.Timestamp(row.last_date).date(),
                 "close": row.close,
@@ -207,13 +240,21 @@ def stock_list(store: BarStore, sectors: Mapping[str, str]) -> list[dict]:
 
 
 def stock_page(
-    db: Session, store: BarStore, symbol: str, sectors: Mapping[str, str]
+    db: Session,
+    store: BarStore,
+    symbol: str,
+    sectors_of: Callable[[Market], Mapping[str, str]],
+    preferred: str | None = None,
 ) -> dict | None:
     if not SYMBOL_PATTERN.match(symbol):
         return None
-    bars = store.read(Market.BIST, symbol)
+    market = find_market(store, symbol, preferred)
+    if market is None:
+        return None
+    bars = store.read(market, symbol)
     if bars.empty:
         return None
+    sectors = sectors_of(market)
     indexed = bars.set_index("date")
     close = indexed["close"]
     candles = [
@@ -234,7 +275,7 @@ def stock_page(
     holdings = []
     markers = []
     fills = []
-    for portfolio in list_portfolios(db):
+    for portfolio in list_portfolios(db, market):
         for position in portfolio.positions:
             if position.symbol == symbol:
                 holdings.append((portfolio.name, position))
@@ -255,6 +296,7 @@ def stock_page(
     fills.sort(key=lambda item: item[1].fill_date, reverse=True)
     return {
         "symbol": symbol,
+        "market": spec(market),
         "sector": sectors.get(symbol),
         "snap": snapshot(bars),
         "holdings": holdings,

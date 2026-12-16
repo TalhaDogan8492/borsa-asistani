@@ -1,6 +1,6 @@
 # Borsa Asistanı — sunucu kurulumu (ayrıntılar: docs/SUNUCU.md)
 #
-#   bot   : Telegram botu; her işlem günü günlük döngü, rapor ve yedek
+#   bot   : Telegram botu; her işlem günü günlük döngü, rapor ve yedek (BIST ve ABD)
 #   web   : web paneli; dışarıya kapalı, yalnızca Caddy üzerinden erişilir
 #   caddy : HTTPS (Let's Encrypt sertifikası kendiliğinden alınır ve yenilenir)
 #
@@ -30,7 +30,8 @@ x-app: &app
 services:
   bot:
     <<: *app
-    command: ["borsa", "bot", "--at", "${BORSA_RUN_AT:-18:45}"]
+    # Saatler .env'den: BORSA_RUN_AT (BIST, İstanbul), BORSA_US_RUN_AT (ABD, New York)
+    command: ["borsa", "bot"]
     healthcheck:
       test: ["CMD", "python", "-m", "borsa_asistani.ops.health", "zamanlayici"]
       interval: 1m
