@@ -226,7 +226,7 @@ toplamı hissenin değişimine eşittir.
 
 ```bash
 uv run borsa model train -m BIST    # yıl yıl dene, ölçütü uygula, son modelleri eğit (~1-2 dk)
-uv run borsa model train -m ABD     # 500 hisse: ~10-15 dk, ~2-3 GB bellek
+uv run borsa model train -m ABD     # 500 hisse: ~10 dk, en fazla ~2 GB bellek
 uv run borsa model status           # deneme sonuçları ve kayıtlı tahminlerin isabeti
 uv run borsa tahmin THYAO           # son tahmin (yalnızca ölçütü geçen süreler)
 ```

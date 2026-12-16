@@ -1057,7 +1057,7 @@ def model_train(
 ) -> None:
     """Yıl yıl dene (2020'den bugüne), başarı ölçütünü uygula, son modelleri eğit.
 
-    BIST birkaç dakika, ABD (500 hisse) 10-15 dakika sürebilir.
+    BIST 1-2 dakika, ABD (500 hisse) ~10 dakika ve en fazla ~2 GB bellek.
     """
     from borsa_asistani.forecast.records import live_accuracy
     from borsa_asistani.notify.messages import forecast_status_text

@@ -121,7 +121,7 @@ docker compose run --rm bot borsa portfolio create abd-trend --strategy trend --
 ```
 
 **Tahmin modelleri** bot çalışırken her cumartesi 09:00'da (eksik ya da 28 günden eskiyse)
-kendiliğinden eğitilir. Beklemeden eğitmek için (BIST ~2 dk; ABD ~10-15 dk ve ~2-3 GB bellek):
+kendiliğinden eğitilir. Beklemeden eğitmek için (BIST ~2 dk; ABD ~10 dk ve en fazla ~2 GB bellek):
 
 ```bash
 docker compose exec bot borsa model train -m BIST
