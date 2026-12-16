@@ -35,6 +35,8 @@ from telegram.ext import (
 )
 
 from borsa_asistani import version_text
+from borsa_asistani.analysis.explain import EventFetcher, default_events, explain
+from borsa_asistani.analysis.factors import WINDOWS
 from borsa_asistani.core import clock
 from borsa_asistani.core.config import Settings
 from borsa_asistani.core.logger import ROOT_LOGGER, get_logger
@@ -62,6 +64,7 @@ COMMANDS = [
     ("sinyaller", "Sonraki açılışta uygulanacak emirler"),
     ("hisse", "Hisse durumu, ör. /hisse THYAO veya /hisse AAPL"),
     ("performans", "Portföy getirisi ve endeks karşılaştırması"),
+    ("neden", "Hareketin nedenleri, ör. /neden THYAO 1a (1g, 1h, 1a, 3a)"),
     ("yardim", "Komut listesi"),
 ]
 
@@ -270,6 +273,8 @@ class BotServices:
     #: Günlük döngü: `cycle(market=...)` o piyasanın verisini güncelleyip portföylerini
     #: işler (eşzamanlı, uzun sürebilir)
     cycle: Callable[..., list[SessionReport]] | None = None
+    #: Hisse olaylarını (KAP, bilanço) veren fonksiyon; None ise olaylara bakılmaz
+    fetch_events: EventFetcher | None = default_events
 
 
 class Commands:
@@ -312,6 +317,31 @@ class Commands:
             ]
         sector = load_sectors(self.services.settings.data_dir, market).get(symbol)
         return [messages.stock_text(symbol, bars, sector, holdings, market)]
+
+    def neden(self, args: Sequence[str]) -> list[str]:
+        usage = "Kullanım: /neden THYAO [1g|1h|1a|3a] (varsayılan 1a = son 1 ay)"
+        if not args:
+            return [usage]
+        symbol = args[0].upper().removeprefix("#")
+        window = args[1].lower() if len(args) > 1 else "1a"
+        if not SYMBOL_PATTERN.match(symbol) or window not in WINDOWS:
+            return [usage]
+        store = self.services.store
+        market = next((m for m in STOCK_MARKETS if store.exists(m, symbol)), None)
+        if market is None:
+            return [f"<b>{symbol}</b> için kayıtlı veri yok (takip edilen endekste olmayabilir)."]
+        settings = self.services.settings
+        result = explain(
+            store,
+            settings.data_dir,
+            symbol,
+            market,
+            settings.market_config(market).benchmark,
+            fetch_events=self.services.fetch_events,
+        )
+        if result is None:
+            return [f"<b>{symbol}</b> için kayıtlı veri yok."]
+        return [messages.why_text(result, window)]
 
     def performans(self, args: Sequence[str]) -> list[str]:
         settings = self.services.settings

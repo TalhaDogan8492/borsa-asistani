@@ -45,3 +45,33 @@ def test_aapl_son_aylar_abd_takvimiyle_uyumlu():
     assert bars["date"].iloc[-1].date() == expected
     issues = check_bars(bars, expected_last=expected, calendar=clock.NYSE)
     assert [i for i in issues if i.kind in ("eksik_gun", "tatil_verisi", "guncel_degil")] == []
+
+
+def test_etken_serileri():
+    from borsa_asistani.data.factors import FactorSource, factor_keys
+
+    source = FactorSource(min_interval=0.2)
+    for key in factor_keys():
+        bars = source.fetch_bars(key, start=clock.today() - timedelta(days=30))
+        assert len(bars) >= 10, key
+        assert (bars["date"].dt.date < clock.today() + timedelta(days=1)).all()
+
+
+def test_makro_veriler():
+    from borsa_asistani.data.macro import tr_values, us_values
+
+    rate, cpi = tr_values()
+    assert 0 < rate.value < 100 and rate.previous is not None
+    assert 0 < cpi.value < 200 and cpi.as_of > clock.today() - timedelta(days=120)
+    fed, us_cpi = us_values()
+    assert 0 <= fed.value < 20 and -5 < us_cpi.value < 20
+
+
+def test_sirket_olaylari():
+    from borsa_asistani.data.events import kap_events, us_events
+
+    kap = kap_events("THYAO")
+    assert kap and all(e.title for e in kap)
+    assert any(e.url.startswith("https://www.kap.org.tr/") for e in kap)
+    earnings = us_events("AAPL")
+    assert any("hisse başı kâr" in e.title for e in earnings)

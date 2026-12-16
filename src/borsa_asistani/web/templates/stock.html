@@ -54,6 +54,12 @@
   </section>
 </div>
 
+<section class="card" id="etkenler"
+  hx-get="/hisse/{{ symbol | urlencode }}/etkenler?piyasa={{ market.market.value | urlencode }}" hx-trigger="load" hx-swap="innerHTML">
+  <h2 class="card-title">Etkenler: hareket nereden geldi?</h2>
+  <p class="muted">Hesaplanıyor…</p>
+</section>
+
 {% if fills %}
 <section class="card">
   <h2 class="card-title">Gerçekleşen emirler</h2>

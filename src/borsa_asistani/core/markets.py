@@ -20,6 +20,8 @@ class Market(StrEnum):
     US = "ABD"
     #: Kıyaslama serileri (XU100, SPY gibi); hisselerden ayrı tutulur
     INDEX = "ENDEKS"
+    #: Hisse hareketlerini açıklayan etken serileri (kur, emtia, faiz); bkz. data/factors.py
+    FACTOR = "ETKEN"
 
 
 @dataclass(frozen=True, slots=True)

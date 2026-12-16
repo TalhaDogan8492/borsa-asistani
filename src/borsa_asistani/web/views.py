@@ -17,10 +17,14 @@ import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from borsa_asistani.analysis.explain import EventFetcher, explain
+from borsa_asistani.analysis.factors import SPECIFIC, WINDOW_TITLES
 from borsa_asistani.analysis.indicators import sma
 from borsa_asistani.analysis.snapshot import snapshot
 from borsa_asistani.core.config import Settings
 from borsa_asistani.core.markets import STOCK_MARKETS, Market, spec
+from borsa_asistani.data.factors import FACTORS
+from borsa_asistani.notify.messages import exposure_text
 from borsa_asistani.portfolio.db import Event, Order, OrderSide, OrderStatus, Portfolio
 from borsa_asistani.portfolio.manager import get_portfolio, list_portfolios
 from borsa_asistani.portfolio.stats import (
@@ -309,6 +313,53 @@ def stock_page(
             "volume": volume,
             "markers": markers,
         },
+    }
+
+
+def factors_section(
+    store: BarStore,
+    settings: Settings,
+    symbol: str,
+    preferred: str | None = None,
+    fetch_events: EventFetcher | None = None,
+) -> dict | None:
+    """Hisse sayfasındaki "Etkenler" bölümü (ayrı istekle yüklenir; olaylar ağdan gelebilir)."""
+    if not SYMBOL_PATTERN.match(symbol):
+        return None
+    market = find_market(store, symbol, preferred)
+    if market is None:
+        return None
+    benchmark = settings.market_config(market).benchmark
+    result = explain(store, settings.data_dir, symbol, market, benchmark, fetch_events)
+    if result is None:
+        return None
+    windows = list(result.attributions)
+    exposures = {e.key: e for e in result.model.exposures} if result.model else {}
+    rows = []
+    if windows:
+        for part in result.attributions[windows[0]].parts:
+            exposure = exposures.get(part.key)
+            sensitivity = ""
+            if exposure is not None:
+                kind = FACTORS[part.key].kind if part.key in FACTORS else "return"
+                sensitivity = exposure_text(exposure.beta, kind)
+            rows.append(
+                {
+                    "title": part.title,
+                    "specific": part.key == SPECIFIC,
+                    "parts": [
+                        next(p.value for p in result.attributions[w].parts if p.key == part.key)
+                        for w in windows
+                    ],
+                    "sensitivity": sensitivity,
+                    "significant": exposure.significant if exposure else True,
+                }
+            )
+    return {
+        "exp": result,
+        "windows": [(w, WINDOW_TITLES[w]) for w in windows],
+        "rows": rows,
+        "events": result.events[:12],
     }
 
 

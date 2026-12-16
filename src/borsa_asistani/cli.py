@@ -149,6 +149,20 @@ def _update_benchmark(market: Market, store: BarStore, full: bool = False) -> Up
     return update_symbol(_source(market, benchmark=True), store, name, full=full)
 
 
+def _update_factors(market: Market, store: BarStore, full: bool = False) -> list[UpdateResult]:
+    """Piyasanın etken serilerini (kur, emtia, faiz) günceller."""
+    from borsa_asistani.data.factors import FactorSource, factor_keys
+
+    source = FactorSource(factor_keys(market), min_interval=get_settings().request_interval)
+    return update_many(source, store, source.keys, full=full)
+
+
+def _update_macro(market: Market) -> None:
+    from borsa_asistani.data.macro import update_macro
+
+    update_macro(get_settings().data_dir, market)
+
+
 def _print_result(result: UpdateResult) -> None:
     if result.status is UpdateStatus.FAILED:
         typer.echo(f"  {result.symbol:<8} HATA: {result.error}", err=True)
@@ -196,6 +210,12 @@ def data_update(
         typer.echo("Kıyaslama:")
         _print_result(_update_benchmark(market, _store(), full=full))
 
+    if not symbols:
+        typer.echo("Etkenler (kur, emtia, faiz):")
+        for result in _update_factors(market, _store(), full=full):
+            _print_result(result)
+        _update_macro(market)
+
     if failed:
         typer.echo(f"Hatalı: {' '.join(failed)}", err=True)
         if len(failed) == len(results):
@@ -220,6 +240,8 @@ def data_status(market: MarketOption = "BIST") -> None:
         typer.echo(f"{s.symbol:<8} {s.first} {s.last} {s.rows:>6}{mark}")
     for index in store.summary(Market.INDEX):
         typer.echo(f"Endeks {index.symbol}: {index.first} – {index.last} ({index.rows} gün)")
+    for factor in store.summary(Market.FACTOR):
+        typer.echo(f"Etken {factor.symbol}: {factor.first} – {factor.last} ({factor.rows} gün)")
     typer.echo(
         f"Toplam {len(series)} hisse, {sum(s.rows for s in series)} gün. "
         f"Beklenen son gün: {expected}. Güncel olmayan: {len(stale)}."
@@ -279,6 +301,44 @@ def data_check(
 
 
 # --- borsa strategies / backtest ----------------------------------------------
+
+
+@app.command()
+def neden(
+    symbol: Annotated[str, typer.Argument(help="Hisse kodu (ör. THYAO, AAPL)")],
+    sure: Annotated[
+        str, typer.Option("--sure", "-s", help="Dönem: 1g, 1h (hafta), 1a (ay), 3a")
+    ] = "1a",
+    market: Annotated[
+        str | None,
+        typer.Option("--market", "-m", help="Piyasa (verilmezse hissenin bulunduğu piyasa)"),
+    ] = None,
+) -> None:
+    """Hissenin hareketinin ne kadarı piyasadan, sektörden, kurdan, ne kadarı şirkete özel."""
+    import html
+    import re
+
+    from borsa_asistani.analysis.explain import explain
+    from borsa_asistani.analysis.factors import WINDOWS
+    from borsa_asistani.notify.messages import why_text
+
+    window = sure.lower()
+    if window not in WINDOWS:
+        raise typer.BadParameter(f"Dönem şunlardan biri olmalı: {', '.join(WINDOWS)}")
+    store = _store()
+    code = symbol.upper()
+    markets = [_parse_market_option(market)] if market else list(STOCK_MARKETS)
+    found = next((m for m in markets if store.exists(m, code)), None)
+    if found is None:
+        typer.echo(f"{code} için kayıtlı veri yok. Önce: borsa data update", err=True)
+        raise typer.Exit(1)
+    settings = get_settings()
+    result = explain(store, settings.data_dir, code, found, settings.market_config(found).benchmark)
+    if result is None:
+        typer.echo(f"{code} için kayıtlı veri yok.", err=True)
+        raise typer.Exit(1)
+    text = re.sub(r"<[^>]+>", "", why_text(result, window))
+    typer.echo(html.unescape(text))
 
 
 @app.command()
@@ -613,6 +673,14 @@ def update_market(market: Market, store: BarStore) -> None:
     results = update_many(source, store, targets)
     failed = [r.symbol for r in results if r.status is UpdateStatus.FAILED]
     _update_benchmark(market, store)
+    factor_failed = [
+        r.symbol for r in _update_factors(market, store) if r.status is UpdateStatus.FAILED
+    ]
+    if factor_failed:
+        logging.getLogger("borsa_asistani.cli").warning(
+            "Etken verisi güncellenemedi: %s", " ".join(factor_failed)
+        )
+    _update_macro(market)
     if failed:
         typer.echo(f"Güncellenemeyen: {' '.join(failed)}", err=True)
         log = logging.getLogger("borsa_asistani.cli")

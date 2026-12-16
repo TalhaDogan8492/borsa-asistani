@@ -6,6 +6,8 @@ Borsa İstanbul (BIST) ve ABD (S&P 500) hisseleri üzerinde sanal cüzdanla (pap
 çalışan kişisel borsa asistanı. TL ve USD portföyleri ayrı tutulur; her piyasa kendi saati,
 tatil takvimi, maliyetleri ve kıyaslama endeksiyle (XU100, SPY) işlenir.
 Sinyaller ve günlük raporlar Telegram'a gelir; portföy ve analizler web panelinde izlenir.
+Bir hissenin hareketinin ne kadarının piyasadan, sektörden, kurdan, emtiadan ve faizden,
+ne kadarının şirkete özel olduğu ayrıştırılır (`/neden`).
 
 > **Uyarı:** Bu proje eğitim ve kişisel kullanım amaçlıdır. Üretilen sinyaller ve
 > raporlar yatırım tavsiyesi değildir.
@@ -48,7 +50,8 @@ uv run borsa data show AAPL -m ABD
 ```
 
 Veri komutlarının hepsi `--market` (`-m`) alır: `BIST` (varsayılan) veya `ABD`. Piyasanın
-kıyaslama endeksi (XU100, SPY) de her güncellemede indirilir.
+kıyaslama endeksi (XU100, SPY) de her güncellemede indirilir. Piyasanın tamamı
+güncellenirken etken serileri ve makro veriler de güncellenir (bkz. [Etken analizi](#etken-analizi-neden-hareket-etti)).
 
 Veri `~/borsa_veri/bars/<piyasa>/` altında, hisse başına bir Parquet dosyası olarak durur
 (`BORSA_DATA_DIR` ile değiştirilebilir). Fiyatlar bölünme/bedelsiz için düzeltilmiştir
@@ -173,6 +176,7 @@ uv run borsa bot --no-schedule    # yalnızca komutlar
 | `/sinyaller` | Son kapanışa göre planlanan, sonraki açılışta uygulanacak emirler |
 | `/hisse THYAO`, `/hisse AAPL` | Son fiyat, SMA50/200, RSI, ATR, hacim, stratejilerin durumu |
 | `/performans` | Portföy getirisi, aynı dönemde piyasanın endeksi (XU100/SPY), en büyük düşüş, işlem istatistikleri |
+| `/neden THYAO`, `/neden AAPL 3a` | Hareketin etkenlere ayrışması, dönemdeki KAP/bilanço olayları, makro bağlam (bkz. [Etken analizi](#etken-analizi-neden-hareket-etti)) |
 | `/yardim` | Komut listesi |
 
 Günlük rapor her portföy için değeri ve günlük değişimi, gerçekleşen alış/satışları, kapanan
@@ -184,6 +188,36 @@ Bot yalnızca `BORSA_TELEGRAM_CHAT_ID`'deki sohbete yanıt verir; başka birinde
 yanıtsız kalır ve loglanır. Bot açılınca kısa bir "başladı" mesajı gönderir; programda bir hata
 olursa da Telegram'a uyarı gelir (en fazla 10 dakikada bir). Bot çalıştığı sürece yanıt verir;
 7/24 çalışması için bkz. [Sunucuda çalıştırma](#sunucuda-çalıştırma).
+
+### Etken analizi: neden hareket etti?
+
+```bash
+uv run borsa neden THYAO            # son 1 ay
+uv run borsa neden AAPL --sure 3a   # 1g (son gün), 1h (hafta), 1a (ay), 3a (3 ay)
+```
+
+Telegram'da `/neden THYAO 1h`, web panelinde hisse sayfasındaki "Etkenler" bölümü aynı
+sonucu verir. Hissenin son bir yıldaki (250 işlem günü) günlük getirileri, aynı günlerdeki
+etkenlerle çok etkenli regresyonla açıklanır; seçilen dönemdeki her etkenin katkısı
+"hassasiyet × etkenin o dönemdeki hareketi"dir, geriye kalan kısım şirkete özeldir. Katkıların
+toplamı hissenin değişimine eşittir.
+
+| | BIST | ABD |
+| --- | --- | --- |
+| Piyasa | XU100 | SPY |
+| Sektör | Aynı sektördeki diğer hisselerin ortalaması (piyasadan arındırılmış) | Aynı (GICS sektörü) |
+| Diğer etkenler | Dolar/TL, Brent petrol, altın | ABD 10 yıllık faiz, dolar endeksi, ham petrol (WTI), altın |
+| Olaylar | KAP bildirimleri, bilanço günleri | Bilanço günleri, kâr beklentisi ve gerçekleşen |
+| Makro bağlam | TCMB politika faizi, TÜFE | Fed faiz oranı, ABD TÜFE |
+
+- **Olağandışı getiri:** etkenlerle açıklanamayan günlük hareket. Bir olay gününde günlük
+  oynaklığın iki katını aşarsa ⚠️ ile işaretlenir.
+- **Kaynaklar** anahtar gerektirmez: etkenler Yahoo Finance'ten, Türkiye makro verisi ve KAP
+  borsapy'den, ABD makro verisi FRED'den gelir. Etkenler `~/borsa_veri/bars/ETKEN/`,
+  makro veriler `makro.json`, olaylar `olaylar/` altında saklanır.
+- **Sınırlar:** hassasiyetler geçmiş bir yılın ortalamasıdır ve zamanla değişir. Saat farkı
+  nedeniyle (ör. BIST kapandıktan sonra oluşan petrol fiyatı) bir etkinin bir kısmı ertesi
+  güne kayabilir. Analiz geçmişi açıklar, geleceği tahmin etmez.
 
 ### Web paneli
 
@@ -281,9 +315,9 @@ CI (lint + test) geçmeden birleştirme yapılmaz.
 | Klasör | Görevi |
 | --- | --- |
 | `src/borsa_asistani/core` | Ayarlar, loglama, piyasa tanımları, BIST ve NYSE saati/tatil takvimi |
-| `src/borsa_asistani/data` | Veri modeli, BIST (borsapy) ve ABD (yfinance) adaptörleri, güncelleyici, kalite kontrolleri |
+| `src/borsa_asistani/data` | Veri modeli, BIST (borsapy) ve ABD (yfinance) adaptörleri, etken serileri, makro veriler, şirket olayları, güncelleyici, kalite kontrolleri |
 | `src/borsa_asistani/storage` | Parquet + DuckDB fiyat deposu, hisse/sektör bilgisi |
-| `src/borsa_asistani/analysis` | Teknik indikatörler (SMA, EMA, RSI, MACD, ATR...) |
+| `src/borsa_asistani/analysis` | Teknik indikatörler (SMA, EMA, RSI, MACD, ATR...), etken analizi ve "neden hareket etti" |
 | `src/borsa_asistani/strategies` | Strateji arayüzü, trend takibi, ortalamaya dönüş |
 | `src/borsa_asistani/trading` | Backtest ve sanal cüzdanın ortak kuralları: risk, emir planı, gerçekleşme |
 | `src/borsa_asistani/backtest` | Backtest motoru, performans ölçütleri, HTML rapor |
