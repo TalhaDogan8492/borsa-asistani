@@ -247,7 +247,8 @@ ile yeniden iner.
 
 Asistan sunucuda Docker ile 7/24 çalışır: `bot` (Telegram, günlük döngü, yedek), `web` (panel)
 ve `caddy` (HTTPS). `main`'e giren her değişiklik CI'dan geçince GitHub Actions imajı derleyip
-`ghcr.io/talhadogan8492/borsa-asistani` adresine gönderir ve sunucuya dağıtır.
+`ghcr.io/talhadogan8492/borsa-asistani` adresine gönderir. VPS'e SSH ile dağıtılır; ev
+makinesi (Tailscale) yeni sürümü günde dört kez kendisi denetleyip çeker.
 
 ```bash
 # sunucuda, docker-compose.yml ve .env bulunan klasörde

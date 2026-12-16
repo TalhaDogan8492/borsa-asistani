@@ -10,7 +10,9 @@ Asistan sunucuda üç Docker konteyneri olarak çalışır:
 
 Fiyatlar, portföy veritabanı ve yedekler `borsa_veri` adlı Docker biriminde (`/data`) durur.
 Konteynerler yeniden kurulsa da veri kaybolmaz. `main`'e giren her değişiklik CI'dan geçince
-GitHub Actions imajı derler ve sunucuya kendiliğinden dağıtır ([yayin.yml](../.github/workflows/yayin.yml)).
+GitHub Actions imajı derler ([yayin.yml](../.github/workflows/yayin.yml)). VPS'te iş akışı yeni
+sürümü SSH ile sunucuya dağıtır; ev makinesinde sunucu yeni sürümü kendisi çeker
+([Ev makinesi](#ev-makinesi-tailscale)).
 
 ## 1. Sunucu seçimi
 
@@ -64,7 +66,9 @@ mkdir -p ~/borsa-asistani/deploy && cd ~/borsa-asistani
 base=https://raw.githubusercontent.com/TalhaDogan8492/borsa-asistani/main
 curl -fsSLo docker-compose.yml   $base/docker-compose.yml
 curl -fsSLo deploy/Caddyfile     $base/deploy/Caddyfile
-curl -fsSLo deploy/guncelle.sh   $base/deploy/guncelle.sh
+for f in guncelle.sh otomatik-guncelle.sh nabiz.sh ev-kurulum.sh; do
+  curl -fsSLo deploy/$f $base/deploy/$f
+done
 curl -fsSLo .env                 $base/.env.example
 chmod 600 .env
 nano .env
@@ -218,6 +222,9 @@ bir açıklama döner:
 - Bir portföy son işlem gününü işlememiş (döngü çalışmamış ya da veri inmemiş).
 - Veritabanı okunamıyor.
 
+Ev makinesinde panel internetten erişilemediği için bu servisler adresi denetleyemez. Orada
+makine nabzı kendisi gönderir: [Dış izleme](#ev-makinesi-tailscale).
+
 Docker da `bot` ve `web` için dakikada bir sağlık kontrolü yapar (`docker compose ps`).
 Çöken konteyner kendiliğinden yeniden başlar. Loglar konteyner başına en fazla 30 MB tutulur.
 
@@ -227,24 +234,49 @@ Evdeki bir makinede (ör. eski bir dizüstü veya Raspberry Pi 4/5) internete po
 çalıştırmak için:
 
 1. Makineye ve telefonunuza [Tailscale](https://tailscale.com) kurun ve aynı hesapla girin.
-2. 3–6. adımları uygulayın. Güvenlik duvarında 80/443 açmayın ve `caddy` konteynerini
-   başlatmayın: `docker compose up -d bot web`.
-3. Paneli yalnızca bu makineye açın. Klasöre `docker-compose.override.yml` dosyasını ekleyin:
+2. 3–6. adımları uygulayın; alan adı (2. adım) gerekmez. Güvenlik duvarında 80/443 açmayın.
+3. Kurulum klasöründe ev kurulumu betiğini bir kez çalıştırın:
 
-   ```yaml
-   services:
-     web:
-       ports: ["127.0.0.1:8000:8000"]
+   ```bash
+   cd ~/borsa-asistani && sudo bash deploy/ev-kurulum.sh
    ```
+
+   Betik şunları yapar (yeniden çalıştırmak zararsızdır):
+   - `docker-compose.override.yml` ile paneli yalnızca bu makineye açar
+     (`127.0.0.1:8000`) ve `caddy`'yi kapatır. Evde HTTPS'i Tailscale verir.
+   - **Otomatik güncelleme** kurar: systemd zamanlayıcısı günde dört kez (08:15, 12:15,
+     16:15, 21:15 İstanbul) yeni imaj var mı bakar. Varsa imajı, aynı commit'teki
+     `docker-compose.yml` ve `deploy/` betiklerini indirip `guncelle.sh` ile başlatır.
+     Saatler günlük döngülerle (18:45 BIST, 00:30/01:30 ABD) çakışmaz. GitHub'a SSH anahtarı
+     veya Tailscale erişimi vermek gerekmez.
+   - `.env`'de `BORSA_NABIZ_URL` varsa dış izleme nabzını açar (aşağıda).
 
 4. HTTPS adresini Tailscale verir: `sudo tailscale serve --bg 8000`. Panel
    `https://<makine-adı>.<tailnet>.ts.net` adresinde, yalnızca sizin cihazlarınızdan açılır.
-5. Otomatik dağıtım için GitHub Actions'ın da Tailscale ağına katılması gerekir. Bu seçenek
-   seçilirse `yayin.yml`'ye `tailscale/github-action` adımı eklenecek; o zamana kadar sunucuda
-   `bash deploy/guncelle.sh` ile elle güncelleyin.
+   443 portu doluysa başka bir HTTPS portu seçilebilir:
+   `sudo tailscale serve --bg --https 8443 8000` → `https://<makine-adı>.<tailnet>.ts.net:8443`.
+   Kurulu ayar: `tailscale serve status`.
+
+Yeni sürümü beklemeden hemen almak için: `sudo systemctl start borsa-guncelle.service`
+(sonuç: `journalctl -u borsa-guncelle.service -n 30`). Elle `bash deploy/guncelle.sh` da
+çalışır, ama compose dosyasını güncellemez.
+
+**Dış izleme (isteğe bağlı, önerilir).** Bot durursa ya da makine kapanırsa bunu kendisi
+bildiremez. [healthchecks.io](https://healthchecks.io)'da ücretsiz bir hesap açın ve bir
+*check* ekleyin (*Period* 5 dakika, *Grace* 15 dakika). *Integrations* bölümünden Telegram'ı
+bağlayın. Check'in ping adresini (`https://hc-ping.com/...`) `.env`'e yazın ve betiği yeniden
+çalıştırın:
+
+```bash
+BORSA_NABIZ_URL=https://hc-ping.com/<kimlik>
+```
+
+Makine 5 dakikada bir `/saglik`'i denetler. Sorun yoksa nabız, sorun varsa "sorun var" ve
+açıklaması gider. Nabız hiç gelmezse (elektrik, internet, makine kapalı) servis uyarır.
 
 Makine uykuya geçmemeli ve elektrik kesintisinden sonra kendiliğinden açılmalıdır (BIOS:
-*Restore on AC power loss*). Docker konteynerleri makine açılınca kendiliğinden başlar.
+*Restore on AC power loss*). Docker konteynerleri ve zamanlayıcılar makine açılınca
+kendiliğinden başlar.
 
 ## Sorun giderme
 
@@ -253,6 +285,8 @@ Makine uykuya geçmemeli ve elektrik kesintisinden sonra kendiliğinden açılma
 | `docker compose ps`'te `bot` sürekli yeniden başlıyor | `docker compose logs bot`. Çoğunlukla `.env`'deki Telegram token'ı veya sohbet kimliği yanlıştır. |
 | Sertifika alınamıyor | DNS kaydı sunucuyu gösteriyor mu (`dig +short borsa.ornek.com`), 80/443 açık mı? `docker compose logs caddy` |
 | `/saglik` "portföy son işlem gününü işlememiş" | `docker compose logs bot`; elle `docker compose exec bot borsa run` |
+| Evde yeni sürüm gelmiyor | `journalctl -u borsa-guncelle.service -n 30`; zamanlayıcı kurulu mu: `systemctl list-timers 'borsa-*'` |
+| Evde 80/443 portlarında `caddy` çalışıyor | `sudo bash deploy/ev-kurulum.sh` (caddy'yi kapatır) |
 | Panelde giriş "çok fazla deneme" | 15 dakika bekleyin; ya da `docker compose restart web` |
 | `pull access denied` | İmaj özel: 4. adımdaki `docker login` veya paketi herkese açık yapın. |
 | ARM sunucu (ör. Ampere, Raspberry Pi) | Depoda *Settings → Variables* altında `IMAGE_PLATFORMS=linux/amd64,linux/arm64` tanımlayın. Derleme uzar. |

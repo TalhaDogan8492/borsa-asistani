@@ -87,7 +87,8 @@ jobs:
 
       - name: Betik ve iş akışları denetimi
         run: |
-          shellcheck deploy/guncelle.sh
+          shellcheck deploy/*.sh
+          for f in deploy/*.sh; do bash -n "$f"; done
           docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.12 -color
 
       - name: Compose dosyası geçerli mi?
@@ -95,3 +96,15 @@ jobs:
           touch .env
           docker compose config --quiet
           BORSA_DOMAIN=borsa.ornek.com docker compose config | grep -q "BORSA_DOMAIN: borsa.ornek.com"
+
+      - name: Ev kurulumu ayarı caddy'yi kapatıyor mu?
+        run: |
+          set -euo pipefail
+          touch .env
+          # ev-kurulum.sh'in yazdığı dosyanın aynısı
+          sed -n "/^  cat >\"\$override\" <<'EOF'$/,/^EOF$/p" deploy/ev-kurulum.sh | sed '1d;$d' \
+            > docker-compose.override.yml
+          cat docker-compose.override.yml
+          services=$(docker compose config --services | sort | tr '\n' ' ')
+          test "$services" = "bot web " || { echo "Beklenmeyen servisler: $services"; exit 1; }
+          docker compose config | grep -q 'host_ip: 127.0.0.1'

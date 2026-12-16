@@ -143,13 +143,15 @@ Her faz birkaç küçük adımdan oluşur; her faz = bir dal + bir PR + testler.
 
 **Bitti sayılır:** Tarayıcıdan portföy ve grafikler izlenebiliyor.
 
-### Faz 6 — Sunucuya taşıma (v1.0) — sürüyor
+### Faz 6 — Sunucuya taşıma (v1.0) ✅
 
 - [x] Dockerfile + `docker-compose.yml` (bot, zamanlayıcı, web)
-- [ ] Kurulum: ev makinesi (Linux) + Tailscale; panel yalnızca kendi cihazlardan açılır.
+- [x] Kurulum: ev makinesi (Linux) + Tailscale; panel yalnızca kendi cihazlardan açılır.
   Rehber: [docs/SUNUCU.md](docs/SUNUCU.md) ("Ev makinesi (Tailscale)" bölümü)
-- [x] GitHub Actions ile imaj yayını; SSH ile otomatik dağıtım hazır
-- [ ] Ev makinesine otomatik dağıtım için iş akışına Tailscale adımı
+- [x] GitHub Actions ile imaj yayını; SSH ile otomatik dağıtım hazır (VPS)
+- [x] Ev makinesine otomatik dağıtım: sunucu yeni imajı günde dört kez kendisi denetleyip
+  çeker (`deploy/ev-kurulum.sh`); GitHub'a ev ağına erişim verilmez
+- [x] Dış izleme: makine 5 dakikada bir healthchecks.io'ya nabız gönderir (isteğe bağlı)
 - [x] HTTPS (Caddy; ev kurulumunda Tailscale), gizli bilgilerin yönetimi
 - [x] Günlük yedekleme, sağlık kontrolü, hata olunca Telegram'a uyarı
 
