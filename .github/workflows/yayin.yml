@@ -4,7 +4,8 @@
 # Sunucu ayarları (Settings → Environments → "sunucu"; ayrıntı: docs/SUNUCU.md):
 #   Değişkenler (vars): DEPLOY_HOST (zorunlu), DEPLOY_USER, DEPLOY_PORT, DEPLOY_PATH
 #   Gizli bilgiler (secrets): DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS
-# DEPLOY_HOST yoksa yalnızca imaj yayımlanır.
+# DEPLOY_HOST yoksa yalnızca imaj yayımlanır. Ev makinesi (Tailscale) bu yolu kullanmaz:
+# yeni imajı kendisi çeker (deploy/otomatik-guncelle.sh, kurulum deploy/ev-kurulum.sh).
 name: Yayın
 
 on:
