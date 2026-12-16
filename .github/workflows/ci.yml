@@ -64,6 +64,9 @@ jobs:
           image=borsa-asistani:deneme
           docker run --rm "$image" borsa --version | tee /dev/stderr | grep -q "(${GITHUB_SHA::7})"
           test "$(docker run --rm "$image" id -u)" = 1000
+          # tahmin modelleri: LightGBM'in sistem kütüphanesi (libgomp) imajda mı?
+          docker run --rm "$image" python -c \
+            "import lightgbm, numpy; lightgbm.train({'verbose': -1}, lightgbm.Dataset(numpy.random.rand(50, 2), label=numpy.random.rand(50)), 2)"
 
           # web paneli: parola ile başlat, sağlık kontrolü ve sayfalar
           hash=$(docker run --rm "$image" python -c \

@@ -7,6 +7,7 @@ Tablolar:
 - `trades`: kapanan alım-satımlar (kâr/zarar)
 - `snapshots`: her işlem günü kapanışındaki portföy değeri
 - `events`: önemli olaylar (stop, bedelsiz düzeltmesi...) — bildirimler için
+- `predictions`: tahmin modellerinin günlük tahminleri ve süresi dolunca sonuçları (Faz 9)
 
 Birden çok portföy aynı anda tutulabilir (ör. her strateji veya piyasa için bir
 tane). Her portföy tek bir piyasada işlem yapar; tutarları o piyasanın para
@@ -187,6 +188,37 @@ class Event(Base):
     notified: Mapped[bool] = mapped_column(default=False)
 
     portfolio: Mapped[Portfolio] = relationship(back_populates="events")
+
+
+class Prediction(Base):
+    """Bir hisse için bir sürenin tahmini; süresi dolunca gerçekleşen sonuç yazılır."""
+
+    __tablename__ = "predictions"
+    __table_args__ = (UniqueConstraint("market", "symbol", "horizon", "day"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    market: Mapped[str] = mapped_column(String(10))
+    symbol: Mapped[str] = mapped_column(String(20))
+    #: Süre anahtarı: "1h", "1a", "3a"
+    horizon: Mapped[str] = mapped_column(String(5))
+    #: Tahminin yapıldığı gün (o günün kapanışına kadarki veriyle)
+    day: Mapped[date]
+    #: Sonucun kesinleşeceği işlem günü
+    due: Mapped[date]
+    #: Endeksi geçme olasılığı ve getiri aralığı (%10, %50, %90; basit getiri)
+    probability: Mapped[float]
+    low: Mapped[float]
+    mid: Mapped[float]
+    high: Mapped[float]
+    #: Model başarı ölçütünü geçmiş miydi (geçmediyse tahmin yalnızca ölçüm içindir)
+    approved: Mapped[bool]
+    #: Modelin eğitimindeki son hedef günü (hangi modelin tahmini olduğu)
+    model_until: Mapped[date]
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+    #: Süresi dolunca: hissenin getirisi ve endeksi aşan kısmı (basit getiri)
+    realized: Mapped[float | None] = mapped_column(default=None)
+    excess: Mapped[float | None] = mapped_column(default=None)
+    scored_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 def db_path(data_dir: Path) -> Path:

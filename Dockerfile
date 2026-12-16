@@ -29,6 +29,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # --- çalışma imajı: derleme araçları ve kaynak kod olmadan -------------------------------
 FROM ${PYTHON_IMAGE}
 
+# LightGBM (tahmin modelleri) OpenMP çalışma kütüphanesine ihtiyaç duyar
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN groupadd --gid 1000 borsa \
     && useradd --uid 1000 --gid borsa --create-home --shell /usr/sbin/nologin borsa \
     && mkdir /data && chown borsa:borsa /data
