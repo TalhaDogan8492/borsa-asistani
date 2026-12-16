@@ -28,10 +28,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 
 from borsa_asistani import version_text
+from borsa_asistani.analysis.explain import EventFetcher, default_events
 from borsa_asistani.backtest.report import num, pct
 from borsa_asistani.core.config import Settings, get_settings
 from borsa_asistani.core.logger import get_logger
 from borsa_asistani.core.markets import STOCK_MARKETS, Market, spec
+from borsa_asistani.notify.messages import macro_value_text
 from borsa_asistani.ops.health import heartbeat_problem, lagging_sessions
 from borsa_asistani.portfolio.db import Portfolio, db_path, open_db
 from borsa_asistani.portfolio.manager import list_portfolios
@@ -95,6 +97,7 @@ def make_templates() -> Jinja2Templates:
     env = templates.env
     env.filters.update(num=num, pct=pct, spct=signed_pct, tone=tone, day=day_text)
     env.globals.update(version=version_text(), stock_url=views.stock_url)
+    env.filters.update(macro=macro_value_text)
     return templates
 
 
@@ -108,6 +111,7 @@ def create_app(
     store: BarStore | None = None,
     session_factory: Callable[[], Session] | None = None,
     limiter: LoginLimiter | None = None,
+    fetch_events: EventFetcher | None = default_events,
 ) -> FastAPI:
     """Web uygulamasını kurar. `auth=False` yalnızca yerel kullanım içindir."""
     settings = settings or get_settings()
@@ -327,6 +331,13 @@ def create_app(
         if data is None:
             raise HTTPException(404, f"{symbol} için kayıtlı veri yok.")
         return render(request, "stock.html", {**data, "active": "hisseler"})
+
+    @app.get("/hisse/{symbol}/etkenler", response_class=HTMLResponse, dependencies=protected)
+    def stock_factors(request: Request, symbol: str, piyasa: str | None = None):
+        data = views.factors_section(store, settings, symbol.upper(), piyasa, fetch_events)
+        if data is None:
+            raise HTTPException(404, f"{symbol} için kayıtlı veri yok.")
+        return render(request, "_factors.html", data)
 
     @app.get("/backtest", response_class=HTMLResponse, dependencies=protected)
     def backtests(request: Request):

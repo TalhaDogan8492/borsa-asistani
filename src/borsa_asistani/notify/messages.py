@@ -12,9 +12,12 @@ from datetime import date
 
 import pandas as pd
 
+from borsa_asistani.analysis.explain import Explanation
+from borsa_asistani.analysis.factors import WINDOW_TITLES
 from borsa_asistani.analysis.snapshot import snapshot
 from borsa_asistani.backtest.report import num, pct
 from borsa_asistani.core.markets import Market, spec
+from borsa_asistani.data.factors import FACTORS
 from borsa_asistani.portfolio.db import Event, Order, OrderSide, Portfolio, Trade
 from borsa_asistani.portfolio.manager import SessionReport, equity_of
 from borsa_asistani.portfolio.stats import portfolio_stats
@@ -30,6 +33,8 @@ HELP = f"""<b>Borsa Asistanı</b>
 /sinyaller — sonraki açılışta uygulanacak emirler
 /hisse <i>KOD</i> — son fiyat, indikatörler, strateji durumu (ör. /hisse THYAO, /hisse AAPL)
 /performans — portföy getirisi ve endeks (XU100, SPY) karşılaştırması
+/neden <i>KOD</i> [1g|1h|1a|3a] — hareketin ne kadarı piyasadan, sektörden, kurdan, ne kadarı
+şirkete özel; dönemdeki KAP/bilanço olayları ve makro bağlam (ör. /neden THYAO 3a)
 /yardim — bu mesaj
 
 Her işlem günü akşamı günlük rapor gelir (ABD raporu gece, sessiz); stop ve bedelsiz gibi
@@ -280,6 +285,109 @@ def performance_text(
 
 #: Hata uyarısında gösterilecek en fazla karakter (ayrıntı loglarda)
 ERROR_DETAIL_LIMIT = 600
+
+
+def macro_value_text(value) -> str:
+    """Makro değer: "%36" / "%30,08"."""
+    return "%" + f"{value:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+
+
+def exposure_text(beta: float, kind: str) -> str:
+    """Hassasiyet: "%1 → +%1,15" (faiz gibi düzey etkenlerinde "1 puan → -%3,2")."""
+    if kind == "change":
+        return f"1 puan → {signed_pct(beta, 2)}"
+    return f"%1 → {signed_pct(beta / 100, 2)}"
+
+
+def why_text(exp: Explanation, window: str = "1a") -> str:
+    """`/neden` yanıtı: seçilen dönemde hareketin etkenlere ayrışması."""
+    info = spec(exp.market)
+    head = f"🔎 <b>{esc(exp.symbol)}</b> neden hareket etti?{market_tag(exp.market)}"
+    if exp.sector:
+        head += f" · {esc(exp.sector)}"
+    lines = [head]
+    att = exp.attributions.get(window)
+    if att is None:
+        lines.append(exp.note or f"{WINDOW_TITLES[window]} için yeterli veri yok.")
+    else:
+        span = f"{att.start:%d.%m}–{day_text(att.end)}, {att.days} işlem günü"
+        lines.append(f"{WINDOW_TITLES[window].capitalize()} ({span})")
+        lines.append(
+            f"Değişim: <b>{signed_pct(att.total)}</b> · son fiyat "
+            f"{price_text(exp.last_close)} {info.currency}"
+        )
+        width = max(len(p.title) for p in att.parts)
+        rows = [f"{p.title:<{width}}  {signed_pct(p.value):>7}" for p in att.parts]
+        lines.append("<pre>" + esc("\n".join(rows)) + "</pre>")
+        top = max(att.parts, key=lambda p: abs(p.value))
+        lines.append(f"En büyük pay: <b>{esc(top.title)}</b> ({signed_pct(top.value)})")
+        others = [
+            f"{WINDOW_TITLES[w]} {signed_pct(a.total)} (özel {signed_pct(a.specific)})"
+            for w, a in exp.attributions.items()
+            if w != window
+        ]
+        if others:
+            lines.append("Diğer dönemler: " + " · ".join(others))
+
+    model = exp.model
+    if model is not None:
+        lines += ["", f"<b>Hassasiyetler</b> (son {model.observations} işlem günü)"]
+        shown = [e for e in model.exposures if e.significant]
+        for exposure in shown:
+            kind = FACTORS[exposure.key].kind if exposure.key in FACTORS else "return"
+            lines.append(f"• {esc(exposure.title)}: {exposure_text(exposure.beta, kind)}")
+        hidden = len(model.exposures) - len(shown)
+        if hidden:
+            lines.append(f"<i>{hidden} etkenin etkisi istatistiksel olarak anlamlı değil.</i>")
+        lines.append(
+            f"Açıklama gücü (R²): {pct(model.r_squared, 0)}. Günlük hareketlerin bu kadarı "
+            "etkenlerle açıklanıyor, gerisi şirkete özel."
+        )
+
+    start = att.start if att is not None else None
+    impacts = [i for i in exp.events if start is None or i.session >= start]
+    important = [i for i in impacts if i.significant or i.event.kind == "bilanco"]
+    rest = [i for i in impacts if i not in important]
+    chosen = sorted((important + rest)[:8], key=lambda i: i.event.moment, reverse=True)
+    if chosen:
+        lines += ["", "<b>Olaylar</b>"]
+        for impact in chosen:
+            title = esc(impact.event.title)
+            if impact.event.url:
+                title = f'<a href="{html.escape(impact.event.url)}">{title}</a>'
+            line = f"• {impact.session:%d.%m} {title}"
+            if impact.abnormal is not None:
+                mark = " ⚠️" if impact.significant else ""
+                line += f" — olağandışı {signed_pct(impact.abnormal)}{mark}"
+            lines.append(line)
+        if len(impacts) > len(chosen):
+            lines.append(f"<i>+{len(impacts) - len(chosen)} bildirim daha</i>")
+    if exp.earnings is not None:
+        e = exp.earnings
+        lines.append(
+            f"Bilanço günlerinde ortalama ±{pct(e.average)} olağandışı hareket "
+            f"(sıradan gün ±{pct(e.normal)}; {e.count} bilanço)"
+        )
+    if exp.next_earnings is not None:
+        lines.append(f"📅 Sonraki bilanço: {day_text(exp.next_earnings.moment.date())}")
+
+    if exp.macro:
+        lines += ["", "<b>Makro</b>"]
+        for value in exp.macro:
+            text = f"{esc(value.title)}: {macro_value_text(value.value)}"
+            details = [f"{value.as_of:%m.%Y}" if value.monthly else day_text(value.as_of)]
+            if value.previous is not None and value.previous != value.value:
+                details.append(f"önceki {macro_value_text(value.previous)}")
+            if value.note:
+                details.append(esc(value.note))
+            lines.append(f"• {text} ({', '.join(details)})")
+
+    lines += [
+        "",
+        "<i>Geçmiş hareketin istatistiksel ayrıştırmasıdır; tahmin veya yatırım tavsiyesi "
+        "değildir.</i>",
+    ]
+    return "\n".join(lines)
 
 
 def error_alert(message: str, error: str | None = None, suppressed: int = 0) -> str:

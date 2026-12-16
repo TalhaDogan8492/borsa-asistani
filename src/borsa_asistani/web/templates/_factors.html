@@ -1,0 +1,59 @@
+<h2 class="card-title">Etkenler: hareket nereden geldi?</h2>
+{% if not rows %}
+<p class="muted">{{ exp.note or "Etken analizi için yeterli veri yok." }}</p>
+{% else %}
+<div class="scroll">
+<table>
+  <thead><tr><th>Etken</th>
+    {% for key, title in windows %}<th class="num">{{ title | capitalize }}</th>{% endfor %}
+    <th class="num">Hassasiyet</th></tr></thead>
+  <tbody>
+  <tr><td><b>Toplam değişim</b></td>
+    {% for key, title in windows %}{% set a = exp.attributions[key] %}
+    <td class="num {{ a.total | tone }}"><b>{{ a.total | spct }}</b></td>{% endfor %}
+    <td></td></tr>
+  {% for row in rows %}
+  <tr><td>{% if row.specific %}<b>{{ row.title }}</b>{% else %}{{ row.title }}{% endif %}</td>
+    {% for value in row.parts %}<td class="num {{ value | tone }}">{{ value | spct }}</td>{% endfor %}
+    <td class="num{% if not row.significant %} muted{% endif %}">{{ row.sensitivity }}{% if not row.significant %} *{% endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="muted small">Hareketin etkenlere ayrışması (çok etkenli regresyon, son {{ exp.model.observations }} işlem günü).
+  Açıklama gücü (R²) {{ exp.model.r_squared | pct(0) }}. Sektör, aynı sektördeki diğer hisselerin ortalamasıdır
+  (piyasadan arındırılmış). * istatistiksel olarak anlamlı değil. Geçmişi açıklar, tahmin değildir.</p>
+{% endif %}
+
+{% if events or exp.next_earnings or exp.earnings %}
+<h3>Olaylar</h3>
+{% if events %}
+<div class="scroll">
+<table>
+  <thead><tr><th>Gün</th><th>Olay</th><th class="num">Olağandışı getiri</th></tr></thead>
+  <tbody>
+  {% for item in events %}
+  <tr><td>{{ item.session | day }}</td>
+    <td>{% if item.event.url %}<a href="{{ item.event.url }}" rel="noopener noreferrer" target="_blank">{{ item.event.title }}</a>{% else %}{{ item.event.title }}{% endif %}</td>
+    <td class="num {{ item.abnormal | tone if item.significant else '' }}">{% if item.abnormal is not none %}{{ item.abnormal | spct }}{% if item.significant %} ⚠️{% endif %}{% else %}—{% endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+<p class="muted small">
+  {% if exp.earnings %}Bilanço günlerinde ortalama ±{{ exp.earnings.average | pct }} olağandışı hareket
+  (sıradan gün ±{{ exp.earnings.normal | pct }}; {{ exp.earnings.count }} bilanço).{% endif %}
+  {% if exp.next_earnings %}Sonraki bilanço: <b>{{ exp.next_earnings.moment.date() | day }}</b>.{% endif %}
+  ⚠️ etkenlerle açıklanamayan, günlük oynaklığın iki katını aşan hareket.</p>
+{% endif %}
+
+{% if exp.macro %}
+<h3>Makro</h3>
+<ul class="plain">
+  {% for value in exp.macro %}
+  <li>{{ value.title }}: <b>{{ value.value | macro }}</b>
+    <span class="muted small">({% if value.monthly %}{{ value.as_of.strftime("%m.%Y") }}{% else %}{{ value.as_of | day }}{% endif %}{% if value.previous is not none and value.previous != value.value %}, önceki {{ value.previous | macro }}{% endif %}{% if value.note %}, {{ value.note }}{% endif %})</span></li>
+  {% endfor %}
+</ul>
+{% endif %}
