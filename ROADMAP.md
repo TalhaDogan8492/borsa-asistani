@@ -204,6 +204,24 @@ kurdan, şu kadarı şirkete özel" açıklaması üretiliyor ve testlerle doğr
 **Bitti sayılır:** Modeller ölçütü geçiyor (geçmeyen süre için model kullanılmıyor) ve
 tahmin isabeti raporlanabiliyor.
 
+#### Faz 9 başarı ölçütü (sonuçlar görülmeden yazıldı, 2026-12-16)
+
+Her piyasa (BIST, ABD) ve her süre (1 hafta = 5, 1 ay = 21, 3 ay = 63 işlem günü) ayrı
+değerlendirilir; ölçüt sonuçlara bakılarak değiştirilmez.
+
+1. **Test dönemi:** 2020-01-01'den son veriye kadar, yıl yıl ileri yürüyen (walk-forward)
+   deneme. Her yılın tahminleri, yalnızca o yıldan önce sonucu kesinleşmiş verilerle eğitilen
+   modelden gelir: son eğitim örneğinin hedef günü test başlangıcından öncedir (süre kadar boşluk).
+2. **Modelin stratejisi:** Her süre dolduğunda (5, 21 veya 63 işlem gününde bir) endeksi geçme
+   olasılığı %50'nin üstünde olan hisselerden en yüksek 10 tanesi tutulur. Eşit ağırlık, aynı
+   sektörden en fazla 3, stop yok; trend stratejisiyle aynı maliyetler, aynı backtest motoru,
+   aynı "endekse girmeden alınmaz" kuralı.
+3. **Geçme şartı (ikisi birden):** Aynı dönemde maliyetler sonrası
+   - Sharpe oranı trend stratejisininkinden **yüksek**,
+   - en büyük düşüşü trend stratejisininkinden **kötü değil**.
+4. Ölçütü geçmeyen piyasa/süre için model öneri ve uyarılarda **kullanılmaz**; tahminleri
+   yalnızca isabet ölçümü için kaydedilir. Model her ay yeniden eğitilir ve yeniden sınanır.
+
 ### Faz 10 — Bütçe ve süreye göre öneri (v1.4)
 
 - [ ] Telegram `/oner <tutar> <TL|USD> <süre>` (ve serbest Türkçe: "50 binim var, 3 aylık ne önerirsin")
