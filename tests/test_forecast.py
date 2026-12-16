@@ -1,11 +1,14 @@
 """Tahmin modelleri (Faz 9): özellikler, sızıntısızlık, deneme, ayar, kayıt ve arayüzler."""
 
+import asyncio
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
+from helpers import FakeBot
+from typer.testing import CliRunner
 
 from borsa_asistani.backtest.engine import BacktestConfig, run_backtest
 from borsa_asistani.core import clock
@@ -14,6 +17,8 @@ from borsa_asistani.data.models import Market, validate_bars
 from borsa_asistani.forecast import features as ff
 from borsa_asistani.forecast import records, service, validation
 from borsa_asistani.forecast.calibration import Calibration, fit_calibration
+from borsa_asistani.notify import messages
+from borsa_asistani.notify import telegram as tg
 from borsa_asistani.portfolio.db import Prediction, open_db
 from borsa_asistani.storage.bars import BarStore
 from borsa_asistani.storage.instruments import save_instruments
@@ -384,3 +389,111 @@ def test_tahmin_gunu_cogunlugun_verisi_olan_gun():
     valid[-1, 2:] = False  # son gün yalnız 2 hissenin verisi var
     assert service.prediction_position(valid) == 28
     assert service.prediction_position(np.ones((5, 4), dtype=bool)) == 4
+
+
+# --- mesajlar ve arayüzler -------------------------------------------------------------
+
+
+def _fake_models(passed: bool) -> service.MarketModels:
+    from borsa_asistani.backtest.metrics import SeriesStats
+
+    stats = SeriesStats(0.5, 0.1, -0.3, 0.2, 1.4 if passed else 0.4)
+    trend = SeriesStats(0.4, 0.08, -0.35, 0.2, 1.0)
+    accuracy = validation.Accuracy(100, 0.55, 0.6, 0.5, 0.05, 0.24, 0.8)
+    evaluation = validation.Evaluation(
+        "1a", "2020-01-02", "2026-12-16", stats, trend, None, accuracy, passed
+    )
+    return service.MarketModels(
+        Market.BIST,
+        models={"1a": object()},
+        evaluations={"1a": evaluation},
+        trained_at=datetime(2026, 12, 12, tzinfo=UTC),
+    )
+
+
+def _prediction(**changes) -> Prediction:
+    values = dict(
+        market="BIST",
+        symbol="THYAO",
+        horizon="1a",
+        day=date(2026, 12, 16),
+        due=date(2027, 1, 15),
+        probability=0.58,
+        low=-0.06,
+        mid=0.02,
+        high=0.11,
+        approved=True,
+        model_until=date(2026, 11, 13),
+    )
+    return Prediction(**{**values, **changes})
+
+
+def test_mesajlar_olcutu_gecmeyeni_gostermez():
+    shown = messages.forecast_text("THYAO", Market.BIST, [_prediction()], _fake_models(True))
+    assert "%58" in shown and "+%11,0" in shown and "1 ay" in shown
+    hidden = messages.forecast_text("THYAO", Market.BIST, [_prediction()], _fake_models(False))
+    assert "%58" not in hidden and "ölçütü geçmedi" in hidden
+    assert "10 durumdan 8" in shown and "10 durumdan 8" not in hidden and "/tahmin" in hidden
+    assert "kayıtlı tahmin yok" in messages.forecast_text(
+        "THYAO", Market.BIST, [], _fake_models(True)
+    )
+
+    status = messages.forecast_status_text(Market.BIST, _fake_models(False), [])
+    assert "geçmedi" in status and "kullanılmıyor" in status and "0,55" in status
+    empty = messages.forecast_status_text(Market.BIST, service.MarketModels(Market.BIST), [])
+    assert "Henüz model eğitilmedi" in empty and "borsa model train -m BIST" in empty
+    live = records.LiveAccuracy("1a", False, 40, 10, 0.55, 0.48, 0.53, 0.79)
+    status = messages.forecast_status_text(Market.BIST, _fake_models(False), [live])
+    assert "40 sonuçlandı, 10 bekliyor" in status and "%55" in status
+
+
+def test_telegram_tahmin_komutu(trained):
+    session = open_db(trained.settings.data_dir / "portfoy.sqlite")
+    with session() as db:
+        service.daily_forecast(trained.store, trained.settings, db, Market.BIST)
+    services = tg.BotServices(open_db=session, store=trained.store, settings=trained.settings)
+    commands = tg.Commands(services)
+    [status] = commands.tahmin([])
+    assert "Tahmin modelleri" in status and "Sharpe" in status
+    [text] = commands.tahmin(["H20"])
+    assert "H20 · tahmin" in text and "1 hafta" in text
+    assert "veri yok" in commands.tahmin(["YOKKOD"])[0]
+    assert "Kullanım" in commands.tahmin(["???"])[0]
+
+
+def test_haftalik_egitim_isi(store):
+    settings = get_settings()
+    session = open_db(settings.data_dir / "portfoy.sqlite")
+    calls = []
+
+    def train(market):
+        calls.append(market)
+        return service.train_market(store, settings, market, start=date(2023, 1, 1), rounds=5)
+
+    services = tg.BotServices(open_db=session, store=store, settings=settings, train=train)
+    job = tg.make_training_job(services, 1)
+    bot = FakeBot()
+    asyncio.run(job(SimpleNamespace(bot=bot)))
+    assert calls == [Market.BIST]  # ABD verisi yok
+    assert "Tahmin modelleri" in bot.sent[0]["text"]
+    asyncio.run(job(SimpleNamespace(bot=bot)))
+    assert calls == [Market.BIST]  # model yeni: tekrar eğitilmez
+
+    application = tg.build_application("123:ABC", 1, services)
+    assert "model-egitimi" in {j.name for j in application.job_queue.jobs()}
+
+
+def test_cli_model_ve_tahmin(trained):
+    from borsa_asistani.cli import app
+
+    runner = CliRunner()
+    result = runner.invoke(app, ["run", "--no-update"])
+    assert result.exit_code == 0, result.output
+    assert "Tahmin (2024-06-28)" in result.output
+    result = runner.invoke(app, ["model", "status", "-m", "BIST"])
+    assert result.exit_code == 0 and "Sharpe" in result.output
+    result = runner.invoke(app, ["tahmin", "H20", "--hepsi"])
+    assert result.exit_code == 0, result.output
+    assert "Tüm süreler" in result.output and "olasılık" in result.output
+    assert runner.invoke(app, ["tahmin", "YOK"]).exit_code == 1
+    assert runner.invoke(app, ["model", "train", "-s", "5y"]).exit_code != 0

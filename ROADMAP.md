@@ -193,16 +193,26 @@ kurdan, şu kadarı şirkete özel" açıklaması üretiliyor ve testlerle doğr
 
 ### Faz 9 — Süreye göre tahmin modelleri (v1.3)
 
-- [ ] Hedefler: 1 hafta, 1 ay, 3 ay sonrası için endeksi geçme olasılığı ve beklenen getiri aralığı
-- [ ] Girdiler: teknik göstergeler + Faz 8 hassasiyetleri + makro + olay/bilanço yakınlığı
-  (piyasa rejimi göstergeleri dahil)
-- [ ] LightGBM; walk-forward doğrulama, eğitim ve test arasında boşluk (sızıntı önleme)
-- [ ] Başarı ölçütü önceden yazılır (ör. 2020–2026 test döneminde, maliyet sonrası, trend
-  stratejisini Sharpe'ta geçmeli, maks. düşüşü daha kötü olmamalı)
-- [ ] Öneri/tahmin kayıt tablosu: her tahmin tarihiyle saklanır, süresi dolunca puanlanır
+- [x] Hedefler: 1 hafta, 1 ay, 3 ay sonrası için endeksi geçme olasılığı ve beklenen getiri aralığı
+- [x] Girdiler: teknik göstergeler + Faz 8 hassasiyetleri + makro + olay/bilanço yakınlığı
+  (piyasa rejimi göstergeleri dahil). Eksik: Türkiye faiz/enflasyon geçmiş serisi ve geçmiş
+  bilanço tarihleri depoda yok; yerine kur hareketi, endeks rejimi, çeyrek içi konum ve
+  olağandışı hacim kullanıldı
+- [x] LightGBM; walk-forward doğrulama, eğitim ve test arasında boşluk (sızıntı önleme);
+  olasılık ve aralık ayarı yalnızca önceki yılların görülmemiş tahminleriyle
+- [x] Başarı ölçütü önceden yazılır (aşağıda)
+- [x] Öneri/tahmin kayıt tablosu: her tahmin tarihiyle saklanır, süresi dolunca puanlanır
 
 **Bitti sayılır:** Modeller ölçütü geçiyor (geçmeyen süre için model kullanılmıyor) ve
 tahmin isabeti raporlanabiliyor.
+
+**Durum (2026-12-16):** Altyapı tamam (deneme, ölçüt, eğitim, günlük kayıt ve puanlama,
+`/tahmin`, `borsa model`). **Hiçbir piyasa/süre ölçütü geçmedi** (sonuçlar README'de); kurala
+göre modeller kullanılmıyor, tahminleri yalnızca ölçüm için kaydediliyor. İlk denemede BIST
+1 ay ve 3 ay "geçiyor" görünüyordu; bunun hayatta kalma yanlılığından geldiği bulundu
+(bugünkü BIST 100 listesi geçmişe uygulanınca model "o gün küçük olan hisse büyüyecek"
+bilgisini sızdırıyordu) ve "o gün hacimce üst yarıda olma" kuralıyla giderildi. Bu düzeltme ve
+olasılık ayarı ilk sonuçlar görüldükten sonra eklendi; ölçütün kendisi değişmedi.
 
 #### Faz 9 başarı ölçütü (sonuçlar görülmeden yazıldı, 2026-12-16)
 

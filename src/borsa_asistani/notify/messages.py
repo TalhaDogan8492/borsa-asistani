@@ -18,7 +18,10 @@ from borsa_asistani.analysis.snapshot import snapshot
 from borsa_asistani.backtest.report import num, pct
 from borsa_asistani.core.markets import Market, spec
 from borsa_asistani.data.factors import FACTORS
-from borsa_asistani.portfolio.db import Event, Order, OrderSide, Portfolio, Trade
+from borsa_asistani.forecast.features import HORIZON_TITLES, HORIZONS
+from borsa_asistani.forecast.records import LiveAccuracy
+from borsa_asistani.forecast.service import MarketModels
+from borsa_asistani.portfolio.db import Event, Order, OrderSide, Portfolio, Prediction, Trade
 from borsa_asistani.portfolio.manager import SessionReport, equity_of
 from borsa_asistani.portfolio.stats import portfolio_stats
 
@@ -35,6 +38,9 @@ HELP = f"""<b>Borsa Asistanı</b>
 /performans — portföy getirisi ve endeks (XU100, SPY) karşılaştırması
 /neden <i>KOD</i> [1g|1h|1a|3a] — hareketin ne kadarı piyasadan, sektörden, kurdan, ne kadarı
 şirkete özel; dönemdeki KAP/bilanço olayları ve makro bağlam (ör. /neden THYAO 3a)
+/tahmin — tahmin modellerinin durumu ve isabeti
+/tahmin <i>KOD</i> — 1 hafta, 1 ay, 3 ay için endeksi geçme olasılığı ve getiri aralığı
+(yalnızca başarı ölçütünü geçen modeller)
 /yardim — bu mesaj
 
 Her işlem günü akşamı günlük rapor gelir (ABD raporu gece, sessiz); stop ve bedelsiz gibi
@@ -387,6 +393,120 @@ def why_text(exp: Explanation, window: str = "1a") -> str:
         "<i>Geçmiş hareketin istatistiksel ayrıştırmasıdır; tahmin veya yatırım tavsiyesi "
         "değildir.</i>",
     ]
+    return "\n".join(lines)
+
+
+def _decimal(value: float, digits: int = 2) -> str:
+    return f"{value:.{digits}f}".replace(".", ",")
+
+
+def _rate(value: float) -> str:
+    return pct(value, 0) if value is not None and math.isfinite(value) else "–"
+
+
+def forecast_status_text(market: Market, models: MarketModels, live: Sequence[LiveAccuracy]) -> str:
+    """Tahmin modellerinin deneme sonuçları ve canlı kayıttaki isabeti."""
+    title = spec(market).title
+    lines = [f"<b>Tahmin modelleri · {esc(title)}</b>"]
+    if not models.evaluations:
+        lines += [
+            "Henüz model eğitilmedi. Sunucu her cumartesi eksik/eski modeli eğitir; "
+            f"hemen eğitmek için: <code>borsa model train -m {market.value}</code>",
+        ]
+        return "\n".join(lines)
+    first = next(iter(models.evaluations.values()))
+    if models.trained_at is not None:
+        lines.append(f"Son eğitim: {day_text(models.trained_at.date())}")
+    lines += [
+        f"Deneme: {esc(first.start)} – {esc(first.end)}, maliyetler sonrası, "
+        "trend stratejisiyle kıyas (ölçüt: Sharpe daha yüksek ve en büyük düşüş daha kötü değil)",
+        "<pre>",
+        "Süre     Sharpe  Trend  Düşüş   Trend  Sonuç",
+    ]
+    for horizon in HORIZONS:
+        ev = models.evaluations.get(horizon)
+        if ev is None:
+            continue
+        verdict = "geçti" if models.approved(horizon) else "geçmedi"
+        lines.append(
+            f"{HORIZON_TITLES[horizon]:<8} {_decimal(ev.model.sharpe):>6} "
+            f"{_decimal(ev.trend.sharpe):>6} {pct(ev.model.max_drawdown, 0):>6} "
+            f"{pct(ev.trend.max_drawdown, 0):>6}  {verdict}"
+        )
+    lines.append("</pre>")
+    ranks = " · ".join(
+        f"{HORIZON_TITLES[h]} {_decimal(ev.accuracy.auc)}"
+        for h, ev in models.evaluations.items()
+        if math.isfinite(ev.accuracy.auc)
+    )
+    if ranks:
+        lines.append(f"Sıralama gücü (AUC; 0,50 = yazı-tura): {ranks}")
+    if not any(models.approved(h) for h in models.evaluations):
+        lines.append(
+            "Ölçütü geçen model yok: tahminler öneri ve uyarılarda <b>kullanılmıyor</b>, "
+            "yalnızca isabetleri ölçülmek için kaydediliyor."
+        )
+    elif not all(models.approved(h) for h in models.evaluations):
+        lines.append("Ölçütü geçmeyen süreler kullanılmıyor; tahminleri yalnızca ölçüm için.")
+    lines += ["", "<b>Canlı kayıt</b> (modelin görmediği günler)"]
+    if not live:
+        lines.append("Henüz kayıtlı tahmin yok.")
+    for item in live:
+        name = HORIZON_TITLES[item.horizon]
+        if item.scored == 0:
+            lines.append(f"• {name}: {item.pending} tahmin, süresi dolan yok")
+            continue
+        lines.append(
+            f"• {name}: {item.scored} sonuçlandı, {item.pending} bekliyor · "
+            f"olasılık %50 üstüyken endeksi geçme {_rate(item.hit_rate)} "
+            f"(tümünde {_rate(item.base_rate)}) · aralık tuttu {_rate(item.coverage)}"
+        )
+    return "\n".join(lines)
+
+
+def forecast_text(
+    symbol: str, market: Market, items: Sequence[Prediction], models: MarketModels
+) -> str:
+    """Bir hissenin son tahminleri; ölçütü geçmeyen sürelerde değer gösterilmez."""
+    if not items:
+        return (
+            f"<b>{esc(symbol)}</b> için kayıtlı tahmin yok "
+            "(modeller henüz eğitilmemiş ya da hisse bugün değerlendirmeye girmemiş olabilir)."
+        )
+    by_horizon = {item.horizon: item for item in items}
+    day = max(item.day for item in items)
+    lines = [
+        f"<b>{esc(symbol)} · tahmin</b>{market_tag(market)}",
+        f"{day_text(day)} kapanışına göre",
+        "",
+    ]
+    for horizon in HORIZONS:
+        item = by_horizon.get(horizon)
+        name = HORIZON_TITLES[horizon]
+        if item is None:
+            continue
+        if not models.approved(horizon):
+            ev = models.evaluations.get(horizon)
+            detail = (
+                f" (Sharpe {_decimal(ev.model.sharpe)}, trend {_decimal(ev.trend.sharpe)})"
+                if ev
+                else ""
+            )
+            lines.append(f"• {name}: model ölçütü geçmedi{detail}; tahmin gösterilmiyor")
+            continue
+        lines.append(
+            f"• {name}: endeksi geçme olasılığı <b>{pct(item.probability, 0)}</b> · "
+            f"getiri {signed_pct(item.low)} … {signed_pct(item.high)} "
+            f"(orta {signed_pct(item.mid)})"
+        )
+    if any(models.approved(item.horizon) for item in items):
+        lines += [
+            "",
+            "<i>Aralık: 10 durumdan 8'inde getirinin kaldığı bant. Geçmiş verinin "
+            "istatistiğidir; yatırım tavsiyesi değildir.</i>",
+        ]
+    else:
+        lines += ["", "Modellerin deneme sonuçları ve isabeti: /tahmin"]
     return "\n".join(lines)
 
 

@@ -315,9 +315,6 @@ def neden(
     ] = None,
 ) -> None:
     """Hissenin hareketinin ne kadarı piyasadan, sektörden, kurdan, ne kadarı şirkete özel."""
-    import html
-    import re
-
     from borsa_asistani.analysis.explain import explain
     from borsa_asistani.analysis.factors import WINDOWS
     from borsa_asistani.notify.messages import why_text
@@ -337,8 +334,15 @@ def neden(
     if result is None:
         typer.echo(f"{code} için kayıtlı veri yok.", err=True)
         raise typer.Exit(1)
-    text = re.sub(r"<[^>]+>", "", why_text(result, window))
-    typer.echo(html.unescape(text))
+    typer.echo(_plain(why_text(result, window)))
+
+
+def _plain(text: str) -> str:
+    """Telegram HTML'inden düz metin (konsol için)."""
+    import html
+    import re
+
+    return html.unescape(re.sub(r"<[^>]+>", "", text))
 
 
 @app.command()
@@ -713,6 +717,27 @@ def _process_market(market: Market, store: BarStore, only: str | None) -> list[S
     return reports
 
 
+def _forecast(market: Market, store: BarStore) -> None:
+    """Süresi dolan tahminleri puanla, bugünün tahminlerini kaydet (model varsa)."""
+    from borsa_asistani.forecast.service import daily_forecast
+
+    try:
+        with _db() as db:
+            result = daily_forecast(store, get_settings(), db, market)
+    except Exception:
+        logging.getLogger("borsa_asistani.cli").exception("%s: günlük tahmin başarısız", market)
+        return
+    if result.day is None:
+        if result.scored:
+            typer.echo(f"Tahmin: {result.scored} tahminin süresi doldu ve puanlandı.")
+        return
+    approved = ", ".join(result.approved) or "yok (yalnızca ölçüm)"
+    typer.echo(
+        f"Tahmin ({result.day}): {result.recorded} yeni kayıt, {result.scored} puanlandı; "
+        f"kullanılan süreler: {approved}"
+    )
+
+
 def run_cycle(
     update: bool = True, only: str | None = None, market: Market | None = None
 ) -> list[SessionReport]:
@@ -738,6 +763,8 @@ def run_cycle(
         if update:
             update_market(current, store)
         reports.extend(_process_market(current, store, only))
+        if only is None:
+            _forecast(current, store)
     if not has_portfolios:
         typer.echo("İşlenecek portföy yok. Oluşturmak için: borsa portfolio create")
     return reports
@@ -979,11 +1006,132 @@ def bot(
     token, chat_id = _telegram(required=True)
     moment = None if no_schedule else _parse_time(at or settings.run_at)
     us_moment = None if no_schedule else _parse_time(us_at or settings.us_run_at)
-    services = BotServices(open_db=_db, store=_store(), settings=settings, cycle=run_cycle)
+    services = BotServices(
+        open_db=_db, store=_store(), settings=settings, cycle=run_cycle, train=train_models
+    )
     application = build_application(token, chat_id, services, at=moment, us_at=us_moment)
     typer.echo(f"Bot başladı. {schedule_text(moment, us_moment)} Durdurmak için Ctrl+C.")
     application.run_polling(drop_pending_updates=True)
     typer.echo("Bot durdu.")
+
+
+# --- borsa model / tahmin ---------------------------------------------------------------
+
+model_app = typer.Typer(
+    help="Süreye göre tahmin modelleri: eğit, durumunu gör.", no_args_is_help=True
+)
+app.add_typer(model_app, name="model")
+
+
+def train_models(market: Market, horizons: list[str] | None = None, progress=None):
+    """Piyasanın tahmin modellerini dener, eğitir ve kaydeder (bot da bunu kullanır)."""
+    from borsa_asistani.forecast.service import train_market
+
+    log = logging.getLogger("borsa_asistani.forecast")
+    return train_market(
+        _store(), get_settings(), market, horizons=horizons, progress=progress or log.info
+    )
+
+
+def _horizons_option(value: str | None) -> list[str] | None:
+    if not value:
+        return None
+    from borsa_asistani.forecast.features import HORIZONS
+
+    chosen = [v.strip().lower() for v in value.split(",") if v.strip()]
+    unknown = [v for v in chosen if v not in HORIZONS]
+    if unknown:
+        raise typer.BadParameter(f"Süre şunlardan biri olmalı: {', '.join(HORIZONS)}")
+    return chosen
+
+
+@model_app.command("train")
+def model_train(
+    market: MarketOption = "BIST",
+    sure: Annotated[
+        str | None,
+        typer.Option(
+            "--sure", "-s", help="Yalnızca bu süreler, virgülle: 1h,1a,3a (varsayılan hepsi)"
+        ),
+    ] = None,
+) -> None:
+    """Yıl yıl dene (2020'den bugüne), başarı ölçütünü uygula, son modelleri eğit.
+
+    BIST birkaç dakika, ABD (500 hisse) 10-15 dakika sürebilir.
+    """
+    from borsa_asistani.forecast.records import live_accuracy
+    from borsa_asistani.notify.messages import forecast_status_text
+
+    horizons = _horizons_option(sure)
+    try:
+        models = train_models(market, horizons, progress=typer.echo)
+    except ValueError as exc:
+        typer.echo(f"Eğitilemedi: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    with _db() as db:
+        typer.echo("")
+        typer.echo(_plain(forecast_status_text(market, models, live_accuracy(db, market))))
+
+
+@model_app.command("status")
+def model_status(
+    market: Annotated[
+        str | None, typer.Option("--market", "-m", help="Piyasa (verilmezse hepsi)")
+    ] = None,
+) -> None:
+    """Deneme sonuçları (ölçütü geçti mi) ve kayıtlı tahminlerin isabeti."""
+    from borsa_asistani.forecast.records import live_accuracy
+    from borsa_asistani.forecast.service import load_models
+    from borsa_asistani.notify.messages import forecast_status_text
+
+    settings = get_settings()
+    markets = [_parse_market_option(market)] if market else list(STOCK_MARKETS)
+    with _db() as db:
+        for current in markets:
+            models = load_models(settings.data_dir, current)
+            text = forecast_status_text(current, models, live_accuracy(db, current))
+            typer.echo(_plain(text) + "\n")
+
+
+@app.command()
+def tahmin(
+    symbol: Annotated[str, typer.Argument(help="Hisse kodu (ör. THYAO, AAPL)")],
+    market: Annotated[
+        str | None,
+        typer.Option("--market", "-m", help="Piyasa (verilmezse hissenin bulunduğu piyasa)"),
+    ] = None,
+    hepsi: Annotated[
+        bool,
+        typer.Option(
+            "--hepsi", help="Ölçütü geçmeyen sürelerin tahminlerini de göster (yalnızca inceleme)"
+        ),
+    ] = False,
+) -> None:
+    """Hissenin son tahmini: endeksi geçme olasılığı ve getiri aralığı."""
+    from borsa_asistani.forecast.features import HORIZON_TITLES
+    from borsa_asistani.forecast.records import latest_for
+    from borsa_asistani.forecast.service import load_models
+    from borsa_asistani.notify.messages import forecast_text
+
+    store = _store()
+    code = symbol.upper()
+    markets = [_parse_market_option(market)] if market else list(STOCK_MARKETS)
+    found = next((m for m in markets if store.exists(m, code)), None)
+    if found is None:
+        typer.echo(f"{code} için kayıtlı veri yok. Önce: borsa data update", err=True)
+        raise typer.Exit(1)
+    models = load_models(get_settings().data_dir, found)
+    with _db() as db:
+        items = latest_for(db, found, code)
+    typer.echo(_plain(forecast_text(code, found, items, models)))
+    if hepsi:
+        typer.echo("\nTüm süreler (ölçütü geçmeyenler KULLANILMAZ, yalnızca inceleme için):")
+        for item in items:
+            mark = "kullanılıyor" if models.approved(item.horizon) else "ölçütü geçmedi"
+            typer.echo(
+                f"  {HORIZON_TITLES[item.horizon]:<8} olasılık {pct(item.probability, 0):>5}  "
+                f"aralık {pct(item.low)} … {pct(item.high)} (orta {pct(item.mid)})  [{mark}]"
+            )
 
 
 # --- borsa web ------------------------------------------------------------------------
