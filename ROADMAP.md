@@ -172,15 +172,19 @@ Sonuç (trend, 100.000 USD, 2015–2026): yıllık %20,7, maks. düşüş -%31,3
 Hisse, S&P 500'e girdiği günden önce alınmaz; yine de hayatta kalma yanlılığı vardır
 (endeksten çıkan şirketler evrende yok).
 
-### Faz 8 — Etki verisi ve "neden hareket ediyor" analizi (v1.2)
+### Faz 8 — Etki verisi ve "neden hareket ediyor" analizi (v1.2) ✅
 
-- [ ] Makro ve piyasa verisi: TCMB EVDS (politika faizi, TÜFE), FRED (Fed faizi, ABD TÜFE,
-  10 yıllık faiz), USD/TRY, EUR/TRY, petrol, altın, VIX, sektör endeksleri
-- [ ] Olay verisi: bilanço tarihleri; KAP bildirimleri (BIST), SEC EDGAR bildirimleri (ABD)
-- [ ] Faktör analizi: her hisse için günlük/haftalık/aylık pencerelerde piyasa, sektör, kur,
-  faiz, emtia hassasiyetleri (kayan regresyon); hareketin ne kadarının hangi etkenden geldiği
-- [ ] Olay analizi: bilanço/bildirim sonrası olağandışı getiri
-- [ ] Telegram `/neden THYAO [1h|1a|3a]`, web panelinde hisse sayfasına "etkenler" bölümü
+- [x] Makro ve piyasa verisi, anahtarsız kaynaklardan: TCMB politika faizi ve TÜFE (borsapy),
+  Fed faizi ve ABD TÜFE (FRED CSV), USD/TRY, EUR/TRY, petrol, altın, ABD 10 yıllık faiz,
+  dolar endeksi, VIX (Yahoo). Sektör etkeni, sektördeki diğer hisselerin ortalamasından
+- [x] Olay verisi: bilanço günleri (BIST, ABD; ABD'de kâr beklentisi ve gerçekleşen), KAP
+  bildirimleri (BIST). SEC EDGAR bildirimleri sonraya (iletişim bilgili istemci adı ister)
+- [x] Faktör analizi: piyasa, sektör (piyasadan arındırılmış), kur, faiz, emtia
+  hassasiyetleri (son 250 gün, en küçük kareler); 1 gün / 1 hafta / 1 ay / 3 ay pencerelerinde
+  hareketin ne kadarının hangi etkenden geldiği
+- [x] Olay analizi: olay günündeki olağandışı getiri, bilanço günlerinin ortalama tepkisi
+- [x] Telegram `/neden THYAO [1g|1h|1a|3a]`, `borsa neden`, web panelinde hisse sayfasına
+  "Etkenler" bölümü
 
 **Bitti sayılır:** Herhangi bir hisse için "son ayki hareketin şu kadarı piyasadan, şu kadarı
 kurdan, şu kadarı şirkete özel" açıklaması üretiliyor ve testlerle doğrulanıyor.
