@@ -406,6 +406,17 @@ def test_uygulama_kurulur(services):
     assert tg.schedule_text(None, None) == "Günlük döngü kapalı."
 
 
+def test_menudeki_her_komut_calisir(services):
+    from telegram.ext import CommandHandler
+
+    application = tg.build_application("123:ABC", CHAT_ID, services)
+    handled = set()
+    for handler in application.handlers[0]:
+        if isinstance(handler, CommandHandler):
+            handled |= handler.commands
+    assert {name for name, _ in tg.COMMANDS} <= handled
+
+
 def test_gunluk_is_yedek_alir(services, monkeypatch):
     from borsa_asistani.ops.backup import list_backups
 
