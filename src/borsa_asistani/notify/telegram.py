@@ -504,7 +504,7 @@ def build_application(
     )
     application.add_handler(TypeHandler(Update, make_guard(chat_id)), group=-1)
     commands = Commands(services)
-    for name in ("portfoy", "sinyaller", "hisse", "performans", "yardim"):
+    for name, _ in COMMANDS:
         application.add_handler(CommandHandler(name, _command_handler(getattr(commands, name))))
     application.add_handler(CommandHandler(["start", "help"], _command_handler(commands.yardim)))
     application.add_handler(MessageHandler(filters.COMMAND, _unknown))
