@@ -140,6 +140,7 @@ def run_backtest(
     benchmark_name: str | None = None,
     sectors: Mapping[str, str] | None = None,
     entry_dates: Mapping[str, date] | None = None,
+    eligible: pd.DataFrame | None = None,
 ) -> BacktestResult:
     """Stratejiyi hisse evreni üzerinde dener.
 
@@ -154,6 +155,9 @@ def run_backtest(
             alınmaz. Bugünkü endeks listesi geçmişe uygulandığında, büyük yükselişinden
             SONRA endekse giren hisseler (ör. ABD'de PLTR, SMCI) aksi halde geçmişte
             seçilebilir görünür; bu, sonuçları gerçek dışı iyileştirir.
+        eligible: (gün × hisse) tablosu; False olan günlerde hisse yeni alınmaz (elde
+            olan tutulmaya devam eder). Endekse giriş günü bilinmeyen piyasada "o gün
+            endekste olabilir miydi" yaklaşımı için (bkz. `forecast.features.eligibility`).
     """
     config = config or BacktestConfig()
     risk, costs = config.risk, config.costs
@@ -177,7 +181,7 @@ def run_backtest(
     lows = _panel(frames, "low", all_dates)
     # Kapanış: işlem görmeyen günlerde son bilinen fiyatla değerlenir
     closes = pd.DataFrame(_panel(frames, "close", all_dates)).ffill().to_numpy()
-    sig_frames = {s: strategy.signals(b).set_index("date") for s, b in frames.items()}
+    sig_frames = {s: f.set_index("date") for s, f in strategy.universe_signals(frames).items()}
     holds = (
         pd.DataFrame({s: sig_frames[s]["hold"].astype(float).reindex(all_dates) for s in symbols})
         .ffill()
@@ -209,6 +213,12 @@ def run_backtest(
             limited += 1
         holds[:cut, column[symbol]] = False
         scores[:cut, column[symbol]] = np.nan
+
+    if eligible is not None:
+        allowed = (
+            eligible.reindex(index=all_dates, columns=symbols).fillna(False).to_numpy(dtype=bool)
+        )
+        scores[~allowed] = np.nan
 
     cash = config.initial_cash
     positions: dict[int, _Position] = {}

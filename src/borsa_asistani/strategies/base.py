@@ -12,6 +12,7 @@ gibi geleceğe bakma hatası yapılmaz.
 """
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from typing import ClassVar
 
 import numpy as np
@@ -28,6 +29,14 @@ class Strategy(ABC):
     @abstractmethod
     def signals(self, bars: pd.DataFrame) -> pd.DataFrame:
         """Standart fiyat tablosundan `date`, `hold` (bool), `score` (float) tablosu üretir."""
+
+    def universe_signals(self, universe: Mapping[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+        """Bütün hisselerin sinyalleri.
+
+        Varsayılan: her hisse yalnızca kendi geçmişine bakar. Hisseleri birbirine göre
+        sıralayan stratejiler (ör. tahmin modeli) bunu ezer.
+        """
+        return {symbol: self.signals(bars) for symbol, bars in universe.items()}
 
     @property
     def params(self) -> dict[str, object]:

@@ -7,7 +7,9 @@ Borsa İstanbul (BIST) ve ABD (S&P 500) hisseleri üzerinde sanal cüzdanla (pap
 tatil takvimi, maliyetleri ve kıyaslama endeksiyle (XU100, SPY) işlenir.
 Sinyaller ve günlük raporlar Telegram'a gelir; portföy ve analizler web panelinde izlenir.
 Bir hissenin hareketinin ne kadarının piyasadan, sektörden, kurdan, emtiadan ve faizden,
-ne kadarının şirkete özel olduğu ayrıştırılır (`/neden`).
+ne kadarının şirkete özel olduğu ayrıştırılır (`/neden`). 1 hafta, 1 ay ve 3 ay için tahmin
+modelleri önceden yazılmış bir başarı ölçütüyle sınanır; ölçütü geçmeyen model kullanılmaz
+(`/tahmin`).
 
 > **Uyarı:** Bu proje eğitim ve kişisel kullanım amaçlıdır. Üretilen sinyaller ve
 > raporlar yatırım tavsiyesi değildir.
@@ -177,6 +179,7 @@ uv run borsa bot --no-schedule    # yalnızca komutlar
 | `/hisse THYAO`, `/hisse AAPL` | Son fiyat, SMA50/200, RSI, ATR, hacim, stratejilerin durumu |
 | `/performans` | Portföy getirisi, aynı dönemde piyasanın endeksi (XU100/SPY), en büyük düşüş, işlem istatistikleri |
 | `/neden THYAO`, `/neden AAPL 3a` | Hareketin etkenlere ayrışması, dönemdeki KAP/bilanço olayları, makro bağlam (bkz. [Etken analizi](#etken-analizi-neden-hareket-etti)) |
+| `/tahmin`, `/tahmin THYAO` | Tahmin modellerinin deneme sonucu ve isabeti; hissenin 1 hafta / 1 ay / 3 ay tahmini (yalnızca ölçütü geçen süreler; bkz. [Tahmin modelleri](#tahmin-modelleri-1-hafta-1-ay-3-ay)) |
 | `/yardim` | Komut listesi |
 
 Günlük rapor her portföy için değeri ve günlük değişimi, gerçekleşen alış/satışları, kapanan
@@ -218,6 +221,54 @@ toplamı hissenin değişimine eşittir.
 - **Sınırlar:** hassasiyetler geçmiş bir yılın ortalamasıdır ve zamanla değişir. Saat farkı
   nedeniyle (ör. BIST kapandıktan sonra oluşan petrol fiyatı) bir etkinin bir kısmı ertesi
   güne kayabilir. Analiz geçmişi açıklar, geleceği tahmin etmez.
+
+### Tahmin modelleri (1 hafta, 1 ay, 3 ay)
+
+```bash
+uv run borsa model train -m BIST    # yıl yıl dene, ölçütü uygula, son modelleri eğit (~1-2 dk)
+uv run borsa model train -m ABD     # 500 hisse: ~10 dk, en fazla ~2 GB bellek
+uv run borsa model status           # deneme sonuçları ve kayıtlı tahminlerin isabeti
+uv run borsa tahmin THYAO           # son tahmin (yalnızca ölçütü geçen süreler)
+```
+
+Her süre için LightGBM modelleri hissenin **endeksi geçme olasılığını** ve **getiri aralığını**
+(%10–%90 dilimleri: 10 durumdan 8'inde getirinin kaldığı bant) tahmin eder. Girdiler: teknik
+göstergeler, endekse ve sektöre göre getiri, piyasa ve etken hassasiyetleri (Faz 8), piyasa
+rejimi (endeksin trendi, oynaklığı, 200 günlük ortalamanın üstündeki hisse oranı), etkenlerin
+son hareketleri, ABD'de 10 yıllık faiz düzeyi, çeyrek içindeki konum.
+
+- **Deneme:** 2020'den bugüne her yıl, model yalnızca o yıldan önce sonucu kesinleşmiş veriyle
+  eğitilir ve o yılı tahmin eder. Olasılıklar ve aralık da yalnızca önceki yılların görülmemiş
+  dönem tahminleriyle ayarlanır.
+- **Başarı ölçütü** ([ROADMAP.md](ROADMAP.md#faz-9-başarı-ölçütü-sonuçlar-görülmeden-yazıldı-2026-12-16),
+  sonuçlar görülmeden yazıldı): modelin seçtiği en iyi 10 hisseyi her süre dolunca yenileyen
+  strateji, maliyetler sonrası trend stratejisinden yüksek Sharpe'a ve daha kötü olmayan en büyük
+  düşüşe sahip olmalı. **Geçmeyen süre öneri ve uyarılarda kullanılmaz**; tahminleri yalnızca
+  isabet ölçümü için kaydedilir.
+- **Hayatta kalma yanlılığı:** hisse listesi bugünün endeksidir. Hisse, ABD'de endekse girdiği
+  günden, BIST'te (giriş tarihleri bilinmediği için) o gün işlem hacmine göre listenin üst
+  yarısında olduğu günlerden itibaren kullanılır. İlk denemede bu kural yokken BIST modeli
+  "o gün küçük olan hisse ileride büyür" bilgisini geçmişten sızdırıp 3 ayda yıllık %73
+  gösteriyordu; kural eklenince üstünlük kayboldu.
+- **Kayıt:** günlük döngü her akşam tahminleri `predictions` tablosuna yazar, süresi dolanları
+  gerçekleşen getiriyle puanlar (`/tahmin`, `borsa model status`). Bot her cumartesi 09:00'da
+  28 günden eski ya da eksik modelleri yeniden eğitir ve sonucu sessizce bildirir.
+
+İlk deneme sonuçları (2020 – Aralık 2026, maliyetler sonrası; AUC 0,50 = yazı-tura):
+
+| Piyasa | Süre | Model Sharpe | Trend Sharpe | Model en büyük düşüş | Trend en büyük düşüş | AUC | Sonuç |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| BIST | 1 hafta | 0,33 | 1,18 | -%36 | -%43 | 0,50 | geçmedi |
+| BIST | 1 ay | 0,45 | 1,18 | -%40 | -%43 | 0,50 | geçmedi |
+| BIST | 3 ay | 0,29 | 1,18 | -%38 | -%43 | 0,47 | geçmedi |
+| ABD | 1 hafta | 0,46 | 0,73 | -%57 | -%31 | 0,50 | geçmedi |
+| ABD | 1 ay | -0,10 | 0,73 | -%61 | -%31 | 0,48 | geçmedi |
+| ABD | 3 ay | 0,45 | 0,73 | -%41 | -%31 | 0,53 | geçmedi |
+
+Yani yalnızca fiyat ve etken verisiyle, bu hisse evrenlerinde trend stratejisini geçen bir tahmin
+bulunamadı; modeller şimdilik kullanılmıyor. Kayıt, gerçekten görülmemiş günlerdeki isabeti
+ölçmeye devam eder. Yeni veri kaynakları (bilanço oranları, haber analizi) eklendikçe ölçüt
+yeniden uygulanır.
 
 ### Web paneli
 
@@ -318,6 +369,7 @@ CI (lint + test) geçmeden birleştirme yapılmaz.
 | `src/borsa_asistani/data` | Veri modeli, BIST (borsapy) ve ABD (yfinance) adaptörleri, etken serileri, makro veriler, şirket olayları, güncelleyici, kalite kontrolleri |
 | `src/borsa_asistani/storage` | Parquet + DuckDB fiyat deposu, hisse/sektör bilgisi |
 | `src/borsa_asistani/analysis` | Teknik indikatörler (SMA, EMA, RSI, MACD, ATR...), etken analizi ve "neden hareket etti" |
+| `src/borsa_asistani/forecast` | Tahmin modelleri: özellikler, LightGBM, yıl yıl deneme, ayar, tahmin kaydı |
 | `src/borsa_asistani/strategies` | Strateji arayüzü, trend takibi, ortalamaya dönüş |
 | `src/borsa_asistani/trading` | Backtest ve sanal cüzdanın ortak kuralları: risk, emir planı, gerçekleşme |
 | `src/borsa_asistani/backtest` | Backtest motoru, performans ölçütleri, HTML rapor |

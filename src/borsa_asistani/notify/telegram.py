@@ -41,6 +41,8 @@ from borsa_asistani.core import clock
 from borsa_asistani.core.config import Settings
 from borsa_asistani.core.logger import ROOT_LOGGER, get_logger
 from borsa_asistani.core.markets import STOCK_MARKETS, Market, spec
+from borsa_asistani.forecast.records import latest_for, live_accuracy
+from borsa_asistani.forecast.service import MarketModels, load_models, needs_training
 from borsa_asistani.notify import messages
 from borsa_asistani.ops.backup import create_backup
 from borsa_asistani.ops.health import BEAT_INTERVAL, beat
@@ -57,6 +59,9 @@ from borsa_asistani.storage.instruments import load_sectors
 log = get_logger(__name__)
 
 #: BIST: THYAO; ABD: F, BRK-B
+#: Haftalık model eğitiminin saati (cumartesi, İstanbul)
+TRAINING_AT = time(9, 0)
+
 SYMBOL_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9.-]{0,9}$")
 
 COMMANDS = [
@@ -65,6 +70,7 @@ COMMANDS = [
     ("hisse", "Hisse durumu, ör. /hisse THYAO veya /hisse AAPL"),
     ("performans", "Portföy getirisi ve endeks karşılaştırması"),
     ("neden", "Hareketin nedenleri, ör. /neden THYAO 1a (1g, 1h, 1a, 3a)"),
+    ("tahmin", "Tahmin modelleri; /tahmin THYAO: 1 hafta, 1 ay, 3 ay tahmini"),
     ("yardim", "Komut listesi"),
 ]
 
@@ -275,6 +281,9 @@ class BotServices:
     cycle: Callable[..., list[SessionReport]] | None = None
     #: Hisse olaylarını (KAP, bilanço) veren fonksiyon; None ise olaylara bakılmaz
     fetch_events: EventFetcher | None = default_events
+    #: Tahmin modellerini eğiten fonksiyon: `train(market)` (uzun sürer); None ise
+    #: haftalık eğitim işi kurulmaz
+    train: Callable[[Market], MarketModels] | None = None
 
 
 class Commands:
@@ -342,6 +351,31 @@ class Commands:
         if result is None:
             return [f"<b>{symbol}</b> için kayıtlı veri yok."]
         return [messages.why_text(result, window)]
+
+    def tahmin(self, args: Sequence[str]) -> list[str]:
+        store, settings = self.services.store, self.services.settings
+        if not args:
+            markets = [m for m in STOCK_MARKETS if store.symbols(m)]
+            if not markets:
+                return ["Henüz hisse verisi yok."]
+            with self.services.open_db() as db:
+                return [
+                    messages.forecast_status_text(
+                        m, load_models(settings.data_dir, m), live_accuracy(db, m)
+                    )
+                    for m in markets
+                ]
+        symbol = args[0].upper().removeprefix("#")
+        if not SYMBOL_PATTERN.match(symbol):
+            return ["Kullanım: /tahmin veya /tahmin THYAO"]
+        market = next((m for m in STOCK_MARKETS if store.exists(m, symbol)), None)
+        if market is None:
+            return [f"<b>{symbol}</b> için kayıtlı veri yok (takip edilen endekste olmayabilir)."]
+        with self.services.open_db() as db:
+            items = latest_for(db, market, symbol)
+        return [
+            messages.forecast_text(symbol, market, items, load_models(settings.data_dir, market))
+        ]
 
     def performans(self, args: Sequence[str]) -> list[str]:
         settings = self.services.settings
@@ -456,6 +490,37 @@ def make_daily_job(
     return job
 
 
+def make_training_job(services: BotServices, chat_id: int):
+    """Haftalık: modeli olmayan ya da eskiyen piyasaların tahmin modellerini eğitir."""
+
+    async def job(context: ContextTypes.DEFAULT_TYPE) -> None:
+        if services.train is None:
+            return
+        sender = TelegramSender(context.bot, chat_id)
+        for market in STOCK_MARKETS:
+            if not services.store.symbols(market):
+                continue
+            if not needs_training(services.settings.data_dir, market):
+                continue
+            title = spec(market).title
+            log.info("%s: tahmin modelleri eğitiliyor", title)
+            try:
+                models = await asyncio.to_thread(services.train, market)
+            except Exception as exc:
+                log.exception("%s: model eğitimi başarısız", title, extra={"alert": False})
+                await sender.send(
+                    f"❗ {messages.esc(title)}: model eğitimi başarısız: "
+                    f"{messages.esc(type(exc).__name__)}: {messages.esc(exc)}",
+                    silent=True,
+                )
+                continue
+            with services.open_db() as db:
+                text = messages.forecast_status_text(market, models, live_accuracy(db, market))
+            await sender.send(text, silent=True)
+
+    return job
+
+
 def build_application(
     token: str,
     chat_id: int,
@@ -523,6 +588,13 @@ def build_application(
             time=us_at.replace(tzinfo=clock.NYSE_TZ),
             days=weekdays,
             name="gunluk-dongu-abd",
+        )
+    if services.train is not None:
+        application.job_queue.run_daily(
+            make_training_job(services, chat_id),
+            time=TRAINING_AT.replace(tzinfo=clock.BIST_TZ),
+            days=(6,),  # cumartesi
+            name="model-egitimi",
         )
     return application
 
