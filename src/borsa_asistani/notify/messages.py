@@ -7,8 +7,8 @@ kaçırılmalıdır; kullanıcıdan veya veriden gelen her metin `esc` ile geçe
 
 import html
 import math
-from collections.abc import Iterable, Sequence
-from datetime import date
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, date, datetime
 
 import pandas as pd
 
@@ -21,7 +21,15 @@ from borsa_asistani.data.factors import FACTORS
 from borsa_asistani.forecast.features import HORIZON_TITLES, HORIZONS
 from borsa_asistani.forecast.records import LiveAccuracy
 from borsa_asistani.forecast.service import MarketModels
-from borsa_asistani.portfolio.db import Event, Order, OrderSide, Portfolio, Prediction, Trade
+from borsa_asistani.portfolio.db import (
+    Event,
+    Order,
+    OrderSide,
+    Portfolio,
+    Prediction,
+    PriceAlert,
+    Trade,
+)
 from borsa_asistani.portfolio.manager import SessionReport, equity_of
 from borsa_asistani.portfolio.stats import portfolio_stats
 from borsa_asistani.recommend.service import (
@@ -31,6 +39,9 @@ from borsa_asistani.recommend.service import (
     HitRate,
     Outcome,
 )
+from borsa_asistani.watch.accuracy import PAST_ACCURACY, AlertAccuracy
+from borsa_asistani.watch.rules import FAST, FURTHER
+from borsa_asistani.watch.service import CheckResult, Holding
 
 #: Telegram'ın tek mesajda kabul ettiği en fazla karakter
 MESSAGE_LIMIT = 4096
@@ -51,10 +62,12 @@ HELP = f"""<b>Borsa Asistanı</b>
 /oner <i>TUTAR</i> TL|USD 1h|1a|3a — tutara ve süreye göre trend stratejisinden hisse önerisi;
 her öneri sanal portföy olarak izlenir (ör. /oner 50000 TL 3a, /oner 2000 USD 1a)
 /onerilerim — önerilerin sonuçları ve isabet oranı
+/uyarilar — son gün içi düşüş uyarıları, isabetleri ve izlemenin durumu
 /yardim — bu mesaj
 
 Her işlem günü akşamı günlük rapor gelir (ABD raporu gece, sessiz); stop ve bedelsiz gibi
-olaylar ayrıca bildirilir.
+olaylar ayrıca bildirilir. Seans sürerken portföylerdeki ve açık önerilerdeki hisselerde sert
+düşüş olursa uyarı gelir.
 {DISCLAIMER}"""
 
 
@@ -756,6 +769,176 @@ def recommendations_text(items: Sequence[Outcome], hits: HitRate | None) -> str:
         if len(done) > FINISHED_SHOWN:
             lines.append(f"\n<i>+{len(done) - FINISHED_SHOWN} eski öneri daha</i>")
     lines += ["", DISCLAIMER]
+    return "\n".join(lines)
+
+
+# --- gün içi uyarılar -----------------------------------------------------------------
+
+#: Endeks gün içinde bu kadar düştüyse uyarıda "piyasa geneli" denir
+MARKET_DROP = 0.02
+#: ABD'de bu kadar büyük düşüşte bölünme ihtimali hatırlatılır (günlük sınır yok)
+SPLIT_SUSPECT = 0.35
+
+
+def _clock(moment: datetime, market: Market) -> str:
+    """Veritabanındaki UTC anı, piyasanın yerel saatiyle."""
+    aware = moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+    return f"{aware.astimezone(spec(market).calendar.tz):%H:%M}"
+
+
+def _clock_label(market: Market) -> str:
+    return "" if market is Market.BIST else " (New York)"
+
+
+def _price_alert_lines(alert: PriceAlert, holdings: Sequence[Holding]) -> list[str]:
+    market = Market(alert.market)
+    text = (
+        f"<b>{esc(alert.symbol)}</b> {price_text(alert.price)} {spec(market).currency} · "
+        f"bugün <b>{signed_pct(alert.change)}</b>"
+    )
+    if alert.rule == FAST:
+        text += f" · son 60 dakikada {signed_pct(alert.drop)}"
+    elif alert.rule == FURTHER:
+        text += f" · önceki uyarıdan beri {signed_pct(alert.drop)} (bugünkü {alert.step}. uyarı)"
+    lines = [text]
+    if market is Market.US and alert.change <= -SPLIT_SUSPECT:
+        lines.append("⚠️ Bu kadar büyük fark hisse bölünmesinden de kaynaklanabilir; kontrol edin.")
+    places = [
+        f"{esc(h.portfolio)} (bugün açılışta alındı)"
+        if h.entry_price is None
+        else f"{esc(h.portfolio)} (alıştan beri {signed_pct(alert.price / h.entry_price - 1)})"
+        for h in holdings
+    ]
+    if places:
+        lines.append(", ".join(places))
+    return lines
+
+
+def price_alerts_text(
+    market: Market, alerts: Sequence[PriceAlert], holdings: Mapping[str, Sequence[Holding]]
+) -> str | None:
+    """Gün içi düşüş uyarısı; aynı kontrolde çıkanlar tek mesajda (en sert düşen önce)."""
+    if not alerts:
+        return None
+    newest = max(alerts, key=lambda a: a.data_time)
+    lines = [
+        f"🔻 <b>Gün içi düşüş</b> · {esc(spec(market).title)} · "
+        f"{_clock(newest.data_time, market)} fiyatı{_clock_label(market)}"
+    ]
+    if newest.index_change is not None:
+        index = "XU100" if market is Market.BIST else "SPY"
+        line = f"{index} bugün {signed_pct(newest.index_change)}"
+        if newest.index_change <= -MARKET_DROP:
+            line += " — düşüş <b>piyasa geneli</b>"
+        lines.append(line)
+    for alert in sorted(alerts, key=lambda a: a.change):
+        lines += ["", *_price_alert_lines(alert, holdings.get(alert.symbol, ()))]
+    past = PAST_ACCURACY[market]
+    delay = "Fiyat ~15 dakika gecikmeli. " if market is Market.BIST else ""
+    lines += [
+        "",
+        f"<i>{delay}Satış sinyali değildir: geçmişte fiyatın bir hafta sonra daha aşağıda "
+        f"olma oranı bu uyarılarda {pct(past.hit_share, 0)}, sıradan haftalarda "
+        f"{pct(past.baseline, 0)}. Kayıtlar: /uyarilar</i>",
+    ]
+    return "\n".join(lines)
+
+
+def watch_problem_text(result: CheckResult) -> str:
+    title = esc(spec(result.market).title)
+    return (
+        f"⚠️ {title}: gün içi izleme çalışmıyor: {esc(result.problem)}. Düzelene kadar düşüş "
+        "uyarısı gelmeyebilir (borsa bugün kapalı da olabilir). Durum: /uyarilar"
+    )
+
+
+def _watch_status(market: Market, result: CheckResult | None, is_open: bool, count: int) -> str:
+    title = esc(spec(market).title)
+    if not count:
+        return f"• {title}: izlenecek hisse yok"
+    if not is_open:
+        return f"• {title}: {count} hisse izlenecek, seans kapalı"
+    if result is None:
+        return f"• {title}: {count} hisse, henüz kontrol edilmedi"
+    text = f"• {title}: {result.watched} hisse, son kontrol {_clock(result.at, market)}"
+    if result.data_time is not None:
+        text += f", fiyat saati {_clock(result.data_time, market)}"
+    text += _clock_label(market)
+    if result.problem:
+        text += f"\n  ⚠️ {esc(result.problem)}"
+    if result.missing:
+        text += "\n  Fiyatı alınamayan: " + ", ".join(esc(s) for s in result.missing)
+    if result.suspicious:
+        text += "\n  Fiyatı tutarsız, atlanan: " + ", ".join(esc(s) for s in result.suspicious)
+    return text
+
+
+def _recent_alert_line(alert: PriceAlert) -> str:
+    market = Market(alert.market)
+    text = (
+        f"{alert.day:%d.%m} {_clock(alert.data_time, market)} <b>{esc(alert.symbol)}</b> "
+        f"{price_text(alert.price)} {spec(market).currency} ({signed_pct(alert.change)})"
+    )
+    after = []
+    if alert.after_day is not None:
+        after.append(f"gün sonu {signed_pct(alert.after_day)}")
+    if alert.after_due is not None:
+        after.append(f"1 hafta {signed_pct(alert.after_due)}")
+    return text + (" → " + ", ".join(after) if after else " → sonucu bekleniyor")
+
+
+def _accuracy_lines(market: Market, result: AlertAccuracy | None) -> list[str]:
+    past = PAST_ACCURACY[market]
+    title = f"<b>{esc(spec(market).title)}</b>"
+    lines = []
+    if result is None:
+        lines.append(f"{title}: bir haftası dolan uyarı henüz yok.")
+    else:
+        text = (
+            f"{title}: {result.count} uyarıdan {result.hits} tanesinde fiyat bir hafta sonra daha "
+            f"aşağıdaydı (isabet {pct(result.hit_share, 0)}, yanlış alarm "
+            f"{pct(result.false_share, 0)})"
+        )
+        if result.baseline is not None:
+            text += f"; aynı hisselerde sıradan haftalarda bu oran {pct(result.baseline, 0)}"
+        lines.append(
+            f"{text}. Ortalama değişim {signed_pct(result.mean_after)}. Aynı gün daha aşağıda "
+            f"kapatan {pct(result.day_share, 0)}."
+        )
+    lines.append(
+        f"Geçmiş denemesi (2024'ten beri {num(past.count)} uyarı): isabet "
+        f"{pct(past.hit_share, 0)}, sıradan haftalar {pct(past.baseline, 0)}, ortalama değişim "
+        f"{signed_pct(past.mean_after)}."
+    )
+    return lines
+
+
+def alerts_status_text(
+    enabled: bool | None,
+    markets: Sequence[tuple[Market, CheckResult | None, bool, int]],
+    recent: Sequence[PriceAlert],
+    results: Mapping[Market, AlertAccuracy | None],
+) -> str:
+    """`/uyarilar` yanıtı. `markets`: (piyasa, son kontrol, seans açık mı, izlenen sayısı).
+
+    `enabled=None`: izlemenin durumu bilinmiyor (komut satırı; izleme botun sürecindedir).
+    """
+    lines = ["🔻 <b>Gün içi düşüş uyarıları</b>"]
+    if enabled:
+        lines += [_watch_status(*item) for item in markets]
+    elif enabled is None:
+        lines.append("İzlemeyi bot yapar; anlık durumu Telegram'da /uyarilar gösterir.")
+    else:
+        lines.append("İzleme kapalı (BORSA_ALERT_INTERVAL=0 veya zamanlama kapalı).")
+    lines += ["", "<b>Son uyarılar</b>"]
+    lines += [_recent_alert_line(a) for a in recent] or ["Henüz uyarı yok."]
+    lines += ["", "<b>İsabet</b> (uyarıdan 5 işlem günü sonra fiyat daha aşağıda mı?)"]
+    for market, result in results.items():
+        lines += _accuracy_lines(market, result)
+    lines.append(
+        "<i>İsabet sıradan haftalardan belirgin yüksek değilse uyarı düşüşün süreceğini "
+        "göstermez; yalnızca olanı haber verir.</i>"
+    )
     return "\n".join(lines)
 
 

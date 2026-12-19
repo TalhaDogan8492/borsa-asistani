@@ -10,7 +10,8 @@ Bir hissenin hareketinin ne kadarının piyasadan, sektörden, kurdan, emtiadan 
 ne kadarının şirkete özel olduğu ayrıştırılır (`/neden`). 1 hafta, 1 ay ve 3 ay için tahmin
 modelleri önceden yazılmış bir başarı ölçütüyle sınanır; ölçütü geçmeyen model kullanılmaz
 (`/tahmin`). Tutar ve süre söylenince trend stratejisinden hisse önerir, her öneriyi sanal
-portföy olarak izler ve sonucunu endeksle karşılaştırır (`/oner`, `/onerilerim`).
+portföy olarak izler ve sonucunu endeksle karşılaştırır (`/oner`, `/onerilerim`). Seans sürerken
+portföylerdeki ve açık önerilerdeki hisselerde sert düşüş olursa haber verir (`/uyarilar`).
 
 > **Uyarı:** Bu proje eğitim ve kişisel kullanım amaçlıdır. Üretilen sinyaller ve
 > raporlar yatırım tavsiyesi değildir.
@@ -183,6 +184,7 @@ uv run borsa bot --no-schedule    # yalnızca komutlar
 | `/tahmin`, `/tahmin THYAO` | Tahmin modellerinin deneme sonucu ve isabeti; hissenin 1 hafta / 1 ay / 3 ay tahmini (yalnızca ölçütü geçen süreler; bkz. [Tahmin modelleri](#tahmin-modelleri-1-hafta-1-ay-3-ay)) |
 | `/oner 50000 TL 3a`, `/oner 2000 USD 1a` | Tutara ve süreye göre hisse önerisi; sanal portföy olarak izlenir (bkz. [Öneriler](#öneriler)) |
 | `/onerilerim` | Önerilerin güncel durumu, sonuçları ve isabet oranı |
+| `/uyarilar` | Son gün içi düşüş uyarıları, isabetleri ve izlemenin durumu (bkz. [Gün içi uyarılar](#gün-içi-düşüş-uyarıları)) |
 | `/yardim` | Komut listesi |
 
 Günlük rapor her portföy için değeri ve günlük değişimi, gerçekleşen alış/satışları, kapanan
@@ -314,13 +316,13 @@ olmadan yıllık %43 görünür, ama o sonuç hayatta kalma yanlılığına daha
 endeksin altında: 1,28). Öneriler bu
 backtest'ten farklıdır: süreyle sınırlıdır ve satılan hissenin yerine yenisi alınmaz. Bu yüzden
 önerilerin kendisi de ayrıca denendi: 2020'den beri her ayın 1'i ve 15'i akşamı 100.000 TL/USD'lik
-öneri verilseydi (aynı kod, maliyetler sonrası):
+öneri verilseydi (aynı kod, maliyetler sonrası, fiyat adımı yuvarlaması kapalı):
 
 | | Öneri sayısı | Endeksi geçen | Endeksle ortalama fark |
 | --- | --- | --- | --- |
-| BIST 1 hafta | 167 | %37 | -1,2 puan |
-| BIST 1 ay | 166 | %49 | -0,2 puan |
-| BIST 3 ay | 162 | %54 | +1,9 puan |
+| BIST 1 hafta | 167 | %40 | -0,9 puan |
+| BIST 1 ay | 166 | %50 | +0,1 puan |
+| BIST 3 ay | 162 | %54 | +2,2 puan |
 | ABD 1 hafta | 167 | %48 | -0,2 puan |
 | ABD 1 ay | 166 | %52 | +0,3 puan |
 | ABD 3 ay | 162 | %48 | +1,6 puan |
@@ -329,8 +331,57 @@ backtest'ten farklıdır: süreyle sınırlıdır ve satılan hissenin yerine ye
 maliyeti (~%0,5) tek başına büyük bir yüktür. 3 aylık önerilerin dönemleri üst üste bindiği için
 bağımsız deneme sayısı göründüğünden çok daha azdır. BIST satırlarında işlem hacmi kuralı yoktur
 (öneriler bugünün listesinden seçilir), yani hayatta kalma yanlılığı nedeniyle iyimserdirler. Bu
-ölçüm yalnızca bilgi içindir; kurallar sonuca bakılarak değiştirilmedi. Asıl ölçü, önceden
+ölçüm yalnızca bilgi içindir; kurallar sonuca bakılarak değiştirilmedi. Bedelsiz sonrası düzeltilmiş
+eski fiyatlar birkaç kuruşa indiği için fiyat adımı yuvarlaması geçmişte gerçekte olmayan bir maliyet
+ekler (ilk ölçümde açıktı ve BIST'i 0,3 puan kadar kötü gösteriyordu); bu yüzden kapalı ölçülür.
+Bugünün fiyatlarıyla çalışan sanal portföylerde yuvarlama açıktır. Asıl ölçü, önceden
 bilinmeyen günlerdeki `/onerilerim` kaydıdır.
+
+### Gün içi düşüş uyarıları
+
+`borsa bot` çalıştığı sürece, seans açıkken 5 dakikada bir portföylerdeki ve süresi dolmamış
+önerilerdeki hisselerin fiyatına bakar; sert düşüşü Telegram'dan bildirir. Kurulum gerekmez.
+
+```bash
+uv run borsa izle              # şu anda bir kez bak (kaydetmez, bildirim göndermez)
+uv run borsa uyarilar          # kayıt ve isabet (Telegram'da: /uyarilar)
+```
+
+Eşikler hissenin kendi günlük oynaklığıyla (σ, son 60 gün) ölçeklenir:
+
+| Uyarı | Ne zaman |
+| --- | --- |
+| Gün düşüşü | Önceki kapanışa göre en az 2σ ve en az %3 düşüş |
+| Hızlı düşüş | Son 60 dakikanın en yüksek fiyatına göre en az 1,25σ ve en az %2 düşüş |
+| Düşüş sürüyor | O gün zaten uyarı verildiyse, fiyat son uyarının gün eşiğinin yarısı kadar daha altına inerse |
+
+- **Tekrar yok:** hisse kaç portföyde olursa olsun tek uyarı gelir; aynı düşüş ancak belirgin
+  derinleşirse yeniden bildirilir. Uyarılar veritabanında tutulduğu için bot yeniden başlasa da
+  tekrarlanmaz. Aynı kontrolde çıkanlar tek mesajda toplanır.
+- **Gecikme:** fiyatlar Yahoo Finance'ten gelir. BIST ~15 dakika gecikmeli, ABD neredeyse anlıktır;
+  üstüne en fazla bir kontrol aralığı eklenir. Mesajda fiyatın saati yazar.
+- **Temettü ve bölünme** günlerinde önceki kapanış düzeltilir; aksi halde fiyatın temettü kadar
+  düşük açılması (BIST'te %12'ye varan örnekler var) sahte alarm üretirdi. BIST'te günlük sınırı aşan
+  "düşüş" bozuk veri sayılır; uyarı verilmez, `/uyarilar`'da gösterilir.
+- **Sessiz kalmaz:** fiyatlar gelmezse "izleme çalışmıyor" mesajı gider (günde bir kez).
+- 23:00–08:00 arasındaki uyarılar sesli bildirim olmadan gelir. Aralık `BORSA_ALERT_INTERVAL`
+  (dakika) ile değişir; `0` izlemeyi kapatır. `borsa scheduler` gün içi izleme yapmaz.
+
+**Uyarılar satış sinyali değildir.** Ölçüt, sonuçlar görülmeden belirlendi: uyarıdan 5 işlem günü
+sonraki kapanış uyarı fiyatının altındaysa isabet, değilse yanlış alarm. Aynı kurallar Ocak 2024 –
+Aralık 2026 saatlik fiyatlarına, o gün trend stratejisinin tutacağı hisselerde uygulanınca:
+
+| | Uyarı | İsabet | Yanlış alarm | Aynı hisselerde sıradan haftalarda düşüş oranı | Uyarıdan bir hafta sonra ortalama |
+| --- | --- | --- | --- | --- | --- |
+| BIST | 1.190 | %52 | %48 | %49 | +%0,1 |
+| ABD | 6.656 | %45 | %55 | %48 | +%0,6 |
+
+Yani uyarı olan düşüşü haber verir, **düşüşün süreceğini göstermez**; ABD'de bu hisseler sonrasında
+ortalamada biraz toparlanmış. Bu yüzden her uyarı mesajında bu oranlar yazar. Saatlik veri 5 dakikalık
+kontrolden kabadır (kısa süreli hızlı düşüşlerin bir kısmını görmez) ve hisse listesi bugünün
+endeksidir. Eşikler isabete değil uyarı sayısına bakılarak seçildi ve bu sonuca göre değiştirilmedi.
+Gerçek uyarıların isabeti her akşam günlük kapanışlarla ölçülür ve `/uyarilar`'da sıradan haftalarla
+yan yana gösterilir. 10 hisselik bir portföyde ayda kabaca 8–20 uyarı beklenir.
 
 ### Web paneli
 
@@ -433,6 +484,7 @@ CI (lint + test) geçmeden birleştirme yapılmaz.
 | `src/borsa_asistani/analysis` | Teknik indikatörler (SMA, EMA, RSI, MACD, ATR...), etken analizi ve "neden hareket etti" |
 | `src/borsa_asistani/forecast` | Tahmin modelleri: özellikler, LightGBM, yıl yıl deneme, ayar, tahmin kaydı |
 | `src/borsa_asistani/recommend` | Bütçe ve süreye göre öneri: isteğin okunması, önerinin hazırlanması, izleme, isabet |
+| `src/borsa_asistani/watch` | Gün içi düşüş uyarıları: kurallar, kontrol, isabet |
 | `src/borsa_asistani/strategies` | Strateji arayüzü, trend takibi, ortalamaya dönüş |
 | `src/borsa_asistani/trading` | Backtest ve sanal cüzdanın ortak kuralları: risk, emir planı, gerçekleşme |
 | `src/borsa_asistani/backtest` | Backtest motoru, performans ölçütleri, HTML rapor |

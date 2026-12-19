@@ -221,6 +221,8 @@ Telegram'a şu durumlarda mesaj gelir:
 - Günlük döngü başarısız olduğunda veya o gün işlenecek veri olmadığında.
 - Veri kaynağına hiç erişilemediğinde.
 - Yedek alınamadığında.
+- Seans sürerken portföylerdeki veya açık önerilerdeki bir hisse sert düştüğünde (`/uyarilar`).
+- Gün içi fiyatlar art arda birkaç kontrolde gelmediğinde (günde bir kez; sessiz mesaj).
 - Programdaki diğer hatalarda. Mesaj yağmuru olmasın diye en fazla 10 dakikada bir uyarı
   gider; aradaki hatalar sayılır.
 

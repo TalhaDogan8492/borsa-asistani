@@ -250,17 +250,23 @@ geçmediğini her seferinde yazar. Geçmişe uygulanınca BIST'te 1 haftalık ö
 gerisinde, 1 aylıklar başa baş, 3 aylıklar biraz önde kaldı (sayılar README'de). Önerilerin gerçekten işe yarayıp yaramadığını `/onerilerim`
 kaydı gösterecek.
 
-### Faz 11 — Gün içi izleme ve hızlı uyarılar (v1.5)
+### Faz 11 — Gün içi izleme ve hızlı uyarılar (v1.5) ✅
 
-- [ ] Seans içinde izleme listesi (öneriler + portföyler) için sık fiyat kontrolü: BIST'te
-  gecikmeli veriyle birkaç dakikada bir; ABD'de akış (websocket) mümkünse anlık
-- [ ] Uyarı kuralları: ani düşüş/hacim patlaması, önemli seviye kırılması, stop yaklaşması,
-  tahminin tersine dönmesi, olumsuz bildirim, piyasa geneli şok
-- [ ] Gürültü kontrolü: aynı uyarıyı tekrar etmeme, öncelik seviyeleri, sessiz saatler
-- [ ] Uyarıdan gerçek düşüşe isabetin ölçümü (yanlış alarm oranı)
+- [x] Seans içinde izleme listesi (öneriler + portföyler) için sık fiyat kontrolü: BIST (gecikmeli)
+  ve ABD 5 dakikada bir. ABD'de websocket akışı eklenmedi; gerekirse sonra değerlendirilir
+- [x] Uyarı kuralları: gün içi düşüş, son 60 dakikada hızlı düşüş, derinleşen düşüş; endeks de
+  sert düşüyorsa "piyasa geneli" notu
+- [ ] Sonraya kalan kurallar: hacim patlaması, önemli seviye kırılması, stop yaklaşması; olumsuz
+  bildirim (Faz 12 ile). Tahminin tersine dönmesi, ölçütü geçen model olmadığı için yok
+- [x] Gürültü kontrolü: aynı uyarıyı tekrar etmeme, tek mesajda toplama, sessiz saatler
+- [x] Uyarıdan gerçek düşüşe isabetin ölçümü (yanlış alarm oranı, sıradan haftalarla kıyas)
 
 **Bitti sayılır:** İzlenen hissede olay olduktan sonra uyarı, veri gecikmesi + birkaç dakika
 içinde Telegram'a geliyor; yanlış alarm oranı raporlanıyor.
+
+**Durum (2026-12-19):** Düşüş uyarıları çalışıyor ve isabetleri `/uyarilar` ile raporlanıyor. Geçmiş
+denemesinde (2024–2026) uyarıdan bir hafta sonra fiyatın daha aşağıda olma oranı BIST'te %52 (sıradan
+haftalarda %49), ABD'de %45 (%48): uyarı olanı haber verir, düşüşün süreceğini göstermez.
 
 ### Faz 12 — Haber ve bildirim analizi (v1.6)
 

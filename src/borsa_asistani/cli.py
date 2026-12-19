@@ -747,6 +747,20 @@ def _forecast(market: Market, store: BarStore) -> None:
     )
 
 
+def _score_alerts(market: Market, store: BarStore) -> None:
+    """Gün içi uyarıların sonucunu günlük kapanışlarla yaz (bkz. `watch.accuracy`)."""
+    from borsa_asistani.watch.accuracy import score_alerts
+
+    try:
+        with _db() as db:
+            scored = score_alerts(db, store, market)
+    except Exception:
+        logging.getLogger("borsa_asistani.cli").exception("%s: uyarılar puanlanamadı", market)
+        return
+    if scored:
+        typer.echo(f"Gün içi uyarılar: {scored} uyarının sonucu yazıldı.")
+
+
 def run_cycle(
     update: bool = True, only: str | None = None, market: Market | None = None
 ) -> list[SessionReport]:
@@ -774,6 +788,7 @@ def run_cycle(
         reports.extend(_process_market(current, store, only))
         if only is None:
             _forecast(current, store)
+            _score_alerts(current, store)
     if not has_portfolios:
         typer.echo("İşlenecek portföy yok. Oluşturmak için: borsa portfolio create")
     return reports
@@ -1010,16 +1025,24 @@ def bot(
     olduğu için sessiz gönderilir.
     """
     from borsa_asistani.notify.telegram import BotServices, build_application, schedule_text
+    from borsa_asistani.watch.monitor import Monitor
 
     settings = get_settings()
     token, chat_id = _telegram(required=True)
     moment = None if no_schedule else _parse_time(at or settings.run_at)
     us_moment = None if no_schedule else _parse_time(us_at or settings.us_run_at)
+    watch_every = 0 if no_schedule else settings.alert_interval
     services = BotServices(
-        open_db=_db, store=_store(), settings=settings, cycle=run_cycle, train=train_models
+        open_db=_db,
+        store=_store(),
+        settings=settings,
+        cycle=run_cycle,
+        train=train_models,
+        monitor=Monitor(_db, _store(), settings) if watch_every else None,
     )
     application = build_application(token, chat_id, services, at=moment, us_at=us_moment)
-    typer.echo(f"Bot başladı. {schedule_text(moment, us_moment)} Durdurmak için Ctrl+C.")
+    schedule = schedule_text(moment, us_moment, watch_every)
+    typer.echo(f"Bot başladı. {schedule} Durdurmak için Ctrl+C.")
     application.run_polling(drop_pending_updates=True)
     typer.echo("Bot durdu.")
 
@@ -1182,6 +1205,48 @@ def onerilerim() -> None:
     with _db() as db:
         items = outcomes(db, _store(), get_settings())
         typer.echo(_plain(recommendations_text(items, hit_rate(items))))
+
+
+@app.command()
+def izle(market: MarketOption = "BIST") -> None:
+    """İzlenen hisselerin gün içi durumuna bir kez bak (kaydetmez, bildirim göndermez).
+
+    Sürekli izlemeyi `borsa bot` yapar (bkz. BORSA_ALERT_INTERVAL).
+    """
+    from borsa_asistani.data.intraday import IntradaySource
+    from borsa_asistani.notify.messages import price_alerts_text
+    from borsa_asistani.watch.service import check, is_watch_time, watched
+
+    calendar = spec(market).calendar
+    now = calendar.now()
+    if not is_watch_time(market, now):
+        typer.echo(f"{spec(market).title}: seans kapalı.")
+        return
+    with _db() as db:
+        result = check(db, _store(), get_settings(), IntradaySource(), market, now, save=False)
+        holdings = watched(db, market, now.date())
+    seen = f"{result.data_time:%H:%M}" if result.data_time else "yok"
+    typer.echo(f"{spec(market).title}: {result.watched} hisse izleniyor, son fiyat saati {seen}.")
+    if result.missing:
+        typer.echo("Fiyatı alınamayan: " + ", ".join(result.missing))
+    if result.suspicious:
+        typer.echo("Fiyatı tutarsız, atlanan: " + ", ".join(result.suspicious))
+    if result.problem:
+        typer.echo(f"Sorun: {result.problem}", err=True)
+    text = price_alerts_text(market, result.alerts, holdings)
+    typer.echo(_plain(text) if text else "Yeni uyarı yok.")
+
+
+@app.command()
+def uyarilar() -> None:
+    """Gün içi düşüş uyarılarının kaydı ve isabeti."""
+    from borsa_asistani.notify.messages import alerts_status_text
+    from borsa_asistani.watch.accuracy import accuracy, recent_alerts
+
+    store = _store()
+    with _db() as db:
+        results = {m: accuracy(db, store, m) for m in active_markets(store, db)}
+        typer.echo(_plain(alerts_status_text(None, [], recent_alerts(db), results)))
 
 
 # --- borsa web ------------------------------------------------------------------------
