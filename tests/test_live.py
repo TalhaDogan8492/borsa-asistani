@@ -75,3 +75,20 @@ def test_sirket_olaylari():
     assert any(e.url.startswith("https://www.kap.org.tr/") for e in kap)
     earnings = us_events("AAPL")
     assert any("hisse başı kâr" in e.title for e in earnings)
+
+
+def test_gun_ici_fiyatlar():
+    from borsa_asistani.core.markets import Market, spec
+    from borsa_asistani.data.intraday import IntradaySource
+
+    for market, symbols in (
+        (Market.BIST, ["THYAO", "XU100"]),
+        (Market.US, ["AAPL", "BRK-B", "SPY"]),
+    ):
+        prices = IntradaySource().fetch(symbols, market)
+        assert sorted(prices) == sorted(symbols)
+        last = spec(market).calendar.last_completed_session()
+        for symbol in symbols:
+            day = prices[symbol].on(last)
+            assert len(day) > 10, symbol
+            assert day.index[0].time() <= spec(market).calendar.close_time

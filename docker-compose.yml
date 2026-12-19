@@ -1,6 +1,7 @@
 # Borsa Asistanı — sunucu kurulumu (ayrıntılar: docs/SUNUCU.md)
 #
-#   bot   : Telegram botu; her işlem günü günlük döngü, rapor ve yedek (BIST ve ABD)
+#   bot   : Telegram botu; her işlem günü günlük döngü, rapor ve yedek (BIST ve ABD),
+#           seans sürerken gün içi düşüş uyarıları
 #   web   : web paneli; dışarıya kapalı, yalnızca Caddy üzerinden erişilir
 #   caddy : HTTPS (Let's Encrypt sertifikası kendiliğinden alınır ve yenilenir)
 #

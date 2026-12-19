@@ -9,6 +9,7 @@ Tablolar:
 - `events`: önemli olaylar (stop, bedelsiz düzeltmesi...) — bildirimler için
 - `recommendations`: `/oner` ile verilen öneriler; her biri bir sanal portföye bağlıdır (Faz 10)
 - `predictions`: tahmin modellerinin günlük tahminleri ve süresi dolunca sonuçları (Faz 9)
+- `price_alerts`: gün içi düşüş uyarıları ve sonradan ne olduğu (Faz 11)
 
 Birden çok portföy aynı anda tutulabilir (ör. her strateji veya piyasa için bir
 tane). Her portföy tek bir piyasada işlem yapar; tutarları o piyasanın para
@@ -252,6 +253,44 @@ class Prediction(Base):
     realized: Mapped[float | None] = mapped_column(default=None)
     excess: Mapped[float | None] = mapped_column(default=None)
     scored_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class PriceAlert(Base):
+    """Gün içi düşüş uyarısı (hisse başına; birden çok portföyde olsa da tek kayıt).
+
+    `step` o günün kaçıncı uyarısı olduğudur; benzersizlik kısıtı aynı uyarının bot
+    yeniden başlasa bile iki kez verilmesini önler. Saatler UTC'dir.
+    """
+
+    __tablename__ = "price_alerts"
+    __table_args__ = (UniqueConstraint("market", "symbol", "day", "step"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    market: Mapped[str] = mapped_column(String(10))
+    symbol: Mapped[str] = mapped_column(String(20))
+    day: Mapped[date]
+    step: Mapped[int]
+    #: "gün", "hız" veya "devam" (bkz. `watch.rules`)
+    rule: Mapped[str] = mapped_column(String(10))
+    price: Mapped[float]
+    #: Önceki kapanışa göre değişim ve kuralın ölçtüğü düşüş
+    change: Mapped[float]
+    drop: Mapped[float]
+    #: Aynı anda endeksin gün içi değişimi (alınamadıysa None)
+    index_change: Mapped[float | None] = mapped_column(default=None)
+    #: Depodaki önceki kapanış: kaynak geçmişi sonradan düzeltirse (bölünme) uyarı fiyatı
+    #: da aynı oranla düzeltilebilsin
+    base_day: Mapped[date | None] = mapped_column(default=None)
+    base_close: Mapped[float | None] = mapped_column(default=None)
+    #: Fiyatın ait olduğu mumun başlangıcı, fark edildiği an ve mesajın gönderildiği an
+    data_time: Mapped[datetime]
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+    sent_at: Mapped[datetime | None] = mapped_column(default=None)
+    #: Sonucun kesinleşeceği işlem günü
+    due: Mapped[date]
+    #: Uyarı fiyatına göre o günün kapanışı ve `due` gününün kapanışı (oran)
+    after_day: Mapped[float | None] = mapped_column(default=None)
+    after_due: Mapped[float | None] = mapped_column(default=None)
 
 
 def db_path(data_dir: Path) -> Path:

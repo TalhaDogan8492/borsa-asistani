@@ -16,7 +16,7 @@ import time as monotime
 from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass
-from datetime import time
+from datetime import time, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -63,12 +63,23 @@ from borsa_asistani.recommend.service import (
 )
 from borsa_asistani.storage.bars import BarStore
 from borsa_asistani.storage.instruments import load_sectors
+from borsa_asistani.watch.accuracy import accuracy, recent_alerts
+from borsa_asistani.watch.monitor import Monitor
+from borsa_asistani.watch.service import (
+    CheckResult,
+    is_watch_time,
+    mark_sent,
+    unsent_alerts,
+    watched,
+)
 
 log = get_logger(__name__)
 
 #: BIST: THYAO; ABD: F, BRK-B
 #: Haftalık model eğitiminin saati (cumartesi, İstanbul)
 TRAINING_AT = time(9, 0)
+#: Gün içi uyarıların sessiz (bildirim sesi olmadan) geldiği saatler (İstanbul)
+QUIET_FROM, QUIET_UNTIL = time(23, 0), time(8, 0)
 
 SYMBOL_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9.-]{0,9}$")
 
@@ -81,6 +92,7 @@ COMMANDS = [
     ("tahmin", "Tahmin modelleri; /tahmin THYAO: 1 hafta, 1 ay, 3 ay tahmini"),
     ("oner", "Tutar ve süreye göre öneri, ör. /oner 50000 TL 3a veya /oner 2000 USD 1a"),
     ("onerilerim", "Önerilerin sonuçları ve isabet oranı"),
+    ("uyarilar", "Gün içi düşüş uyarıları, isabetleri ve izlemenin durumu"),
     ("yardim", "Komut listesi"),
 ]
 
@@ -294,6 +306,8 @@ class BotServices:
     #: Tahmin modellerini eğiten fonksiyon: `train(market)` (uzun sürer); None ise
     #: haftalık eğitim işi kurulmaz
     train: Callable[[Market], MarketModels] | None = None
+    #: Gün içi izleyici; None ise izleme kapalıdır
+    monitor: Monitor | None = None
 
 
 class Commands:
@@ -414,6 +428,25 @@ class Commands:
             items = outcomes(db, self.services.store, self.services.settings)
             return [messages.recommendations_text(items, hit_rate(items))]
 
+    def uyarilar(self, args: Sequence[str]) -> list[str]:
+        store, monitor = self.services.store, self.services.monitor
+        now = clock.now() if monitor is None else monitor.now()
+        with self.services.open_db() as db:
+            markets = active_markets(store, db)
+            status = [
+                (
+                    market,
+                    monitor.last.get(market) if monitor is not None else None,
+                    is_watch_time(market, now),
+                    len(watched(db, market, spec(market).calendar.to_local(now).date())),
+                )
+                for market in markets
+            ]
+            results = {market: accuracy(db, store, market) for market in markets}
+            return [
+                messages.alerts_status_text(monitor is not None, status, recent_alerts(db), results)
+            ]
+
     def performans(self, args: Sequence[str]) -> list[str]:
         settings = self.services.settings
         benchmarks = {}
@@ -527,6 +560,48 @@ def make_daily_job(
     return job
 
 
+def is_quiet(moment: time) -> bool:
+    return moment >= QUIET_FROM or moment < QUIET_UNTIL
+
+
+async def send_price_alerts(
+    services: BotServices, sender: TelegramSender, result: CheckResult
+) -> int:
+    """Bugünün gönderilmemiş uyarılarını tek mesajda gönderir; uyarı sayısını döndürür.
+
+    Gönderim başarısız olursa uyarılar işaretlenmez ve sonraki kontrolde yeniden denenir.
+    """
+    market, now = result.market, result.at
+    with services.open_db() as db:
+        alerts = unsent_alerts(db, market, now)
+        day = spec(market).calendar.to_local(now).date()
+        text = messages.price_alerts_text(market, alerts, watched(db, market, day))
+        if text is None:
+            return 0
+        await sender.send(text, silent=is_quiet(clock.to_istanbul(now).time()))
+        mark_sent(db, alerts, now)
+        return len(alerts)
+
+
+def make_watch_job(services: BotServices, chat_id: int):
+    """Seans sürerken birkaç dakikada bir: izlenen hisselere bak, yeni düşüşleri bildir."""
+
+    async def job(context: ContextTypes.DEFAULT_TYPE) -> None:
+        if services.monitor is None:
+            return
+        sender = TelegramSender(context.bot, chat_id)
+        for result in await asyncio.to_thread(services.monitor.run):
+            try:
+                if services.monitor.should_report(result):
+                    await sender.send(messages.watch_problem_text(result), silent=True)
+                    services.monitor.mark_reported(result)
+                await send_price_alerts(services, sender, result)
+            except TelegramError as exc:
+                log.warning("Gün içi uyarı gönderilemedi, yeniden denenecek: %s", exc)
+
+    return job
+
+
 def make_training_job(services: BotServices, chat_id: int):
     """Haftalık: modeli olmayan ya da eskiyen piyasaların tahmin modellerini eğitir."""
 
@@ -575,6 +650,7 @@ def build_application(
     programdaki hataları Telegram'a uyarı olarak iletir.
     """
     root = logging.getLogger(ROOT_LOGGER)
+    watch_every = services.settings.alert_interval if services.monitor is not None else 0
 
     async def post_init(application: Application) -> None:
         await application.bot.set_my_commands([BotCommand(n, d) for n, d in COMMANDS])
@@ -584,7 +660,7 @@ def build_application(
         handler = TelegramAlertHandler(sender, asyncio.get_running_loop())
         root.addHandler(handler)
         application.bot_data["alert_handler"] = handler
-        schedule = schedule_text(at, us_at)
+        schedule = schedule_text(at, us_at, watch_every)
         try:
             await sender.send(messages.startup_text(version_text(), schedule), silent=True)
         except TelegramError as exc:
@@ -626,6 +702,13 @@ def build_application(
             days=weekdays,
             name="gunluk-dongu-abd",
         )
+    if watch_every:
+        application.job_queue.run_repeating(
+            make_watch_job(services, chat_id),
+            interval=timedelta(minutes=watch_every),
+            first=15,
+            name="gun-ici-izleme",
+        )
     if services.train is not None:
         application.job_queue.run_daily(
             make_training_job(services, chat_id),
@@ -636,11 +719,14 @@ def build_application(
     return application
 
 
-def schedule_text(at: time | None, us_at: time | None) -> str:
+def schedule_text(at: time | None, us_at: time | None, watch_every: int = 0) -> str:
     """Başlangıç mesajı ve konsol için günlük işlerin saatleri."""
     parts = []
     if at is not None:
         parts.append(f"BIST hafta içi {at:%H:%M} (İstanbul)")
     if us_at is not None:
         parts.append(f"ABD hafta içi {us_at:%H:%M} (New York, veri varsa)")
-    return "Günlük döngü: " + "; ".join(parts) + "." if parts else "Günlük döngü kapalı."
+    text = "Günlük döngü: " + "; ".join(parts) + "." if parts else "Günlük döngü kapalı."
+    if watch_every:
+        text += f" Gün içi düşüş kontrolü: seans sürerken {watch_every} dakikada bir."
+    return text

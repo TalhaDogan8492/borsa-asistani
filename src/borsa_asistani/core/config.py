@@ -98,6 +98,12 @@ class Settings(BaseSettings):
     request_interval: float = Field(
         default=0.5, ge=0, description="Veri kaynağına iki istek arasındaki en kısa süre (sn)"
     )
+    alert_interval: int = Field(
+        default=5,
+        ge=0,
+        le=60,
+        description="Gün içi düşüş kontrolü kaç dakikada bir yapılsın (bot); 0: kapalı",
+    )
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: str | None = None
     web_password_hash: SecretStr | None = Field(
