@@ -35,8 +35,8 @@ from borsa_asistani.core.logger import get_logger
 from borsa_asistani.core.markets import STOCK_MARKETS, Market, spec
 from borsa_asistani.notify.messages import macro_value_text
 from borsa_asistani.ops.health import heartbeat_problem, lagging_sessions
-from borsa_asistani.portfolio.db import Portfolio, db_path, open_db
-from borsa_asistani.portfolio.manager import list_portfolios
+from borsa_asistani.portfolio.db import Portfolio, Recommendation, db_path, open_db
+from borsa_asistani.portfolio.manager import list_portfolios, list_recommendations
 from borsa_asistani.storage.bars import BarStore
 from borsa_asistani.storage.instruments import load_sectors
 from borsa_asistani.web import views
@@ -213,7 +213,9 @@ def create_app(
             problems.append(problem)
         try:
             with session_factory() as db:
-                rows = db.execute(select(Portfolio.market, Portfolio.last_session))
+                # süresi dolan öneriler artık işlenmez; geride kalmış sayılmaz
+                finished = Portfolio.recommendation.has(Recommendation.closed.is_not(None))
+                rows = db.execute(select(Portfolio.market, Portfolio.last_session).where(~finished))
                 lagging = lagging_sessions((market, day) for market, day in rows)
         except SQLAlchemyError:
             log.exception("Sağlık kontrolünde veritabanı okunamadı")
@@ -295,7 +297,10 @@ def create_app(
     def signals(request: Request, db: Db, portfoy: str = "", durum: str = "", hisse: str = ""):
         context = _orders_context(db, portfoy, durum, hisse)
         context.update(
-            portfolios=[p.name for p in list_portfolios(db)],
+            portfolios=[
+                *(p.name for p in list_portfolios(db)),
+                *(r.portfolio.name for r in list_recommendations(db)),
+            ],
             statuses=views.ORDER_STATUSES,
             active="sinyaller",
         )

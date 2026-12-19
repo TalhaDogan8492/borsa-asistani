@@ -71,6 +71,29 @@ TREND_RECORDS = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class ReplayRecord:
+    """Geçmişte ayda iki kez aynı öneri verilseydi sonuç ne olurdu (bkz. README)."""
+
+    count: int
+    #: Endeksi geçen önerilerin oranı ve endeksle ortalama getiri farkı
+    beat_share: float
+    mean_excess: float
+
+
+#: 2020 – Aralık 2026, her ayın 1'i ve 15'i akşamı, 100.000 TL/USD; bu modüldeki kod ve
+#: günlük döngüyle, maliyetler sonrası. `TREND_RECORDS` gibi elle güncellenir. Backtest'ten
+#: ayrıdır: öneri süreyle sınırlıdır ve satılanın yerine yenisini almaz.
+REPLAY_RECORDS = {
+    (Market.BIST, "1h"): ReplayRecord(167, 0.37, -0.0116),
+    (Market.BIST, "1a"): ReplayRecord(166, 0.49, -0.0018),
+    (Market.BIST, "3a"): ReplayRecord(162, 0.54, 0.0188),
+    (Market.US, "1h"): ReplayRecord(167, 0.48, -0.0018),
+    (Market.US, "1a"): ReplayRecord(166, 0.52, 0.0027),
+    (Market.US, "3a"): ReplayRecord(162, 0.48, 0.0162),
+}
+
+
 class RecommendationError(ValueError):
     """Öneri verilemiyor; mesajı kullanıcıya gösterilir."""
 

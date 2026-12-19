@@ -25,6 +25,7 @@ from borsa_asistani.data.quality import Severity, check_bars
 from borsa_asistani.data.updater import UpdateResult, UpdateStatus, update_many, update_symbol
 from borsa_asistani.portfolio.db import db_path, open_db
 from borsa_asistani.portfolio.manager import (
+    MarketCache,
     PortfolioError,
     SessionReport,
     active_markets,
@@ -32,6 +33,7 @@ from borsa_asistani.portfolio.manager import (
     equity_of,
     get_portfolio,
     list_portfolios,
+    list_recommendations,
     run_portfolio,
 )
 from borsa_asistani.storage.bars import BarStore
@@ -564,6 +566,8 @@ def portfolio_list() -> None:
     """Tüm portföylerin özeti."""
     with _db() as db:
         portfolios = list_portfolios(db)
+        if tracked := len(list_recommendations(db)):
+            typer.echo(f"({tracked} öneri portföyü ayrıca listelenir: borsa onerilerim)")
         if not portfolios:
             typer.echo("Henüz portföy yok. Oluşturmak için: borsa portfolio create")
             return
@@ -701,11 +705,16 @@ def _process_market(market: Market, store: BarStore, only: str | None) -> list[S
     until = spec(market).calendar.last_completed_session()
     reports: list[SessionReport] = []
     with _db() as db:
-        portfolios = [p for p in list_portfolios(db, market) if only is None or p.name == only]
+        portfolios = [
+            p
+            for p in list_portfolios(db, market, include_recommendations=True)
+            if only is None or p.name == only
+        ]
         sectors = load_sectors(get_settings().data_dir, market)
+        cache = MarketCache()
         for portfolio in portfolios:
             try:
-                done = run_portfolio(db, portfolio, store, until, sectors)
+                done = run_portfolio(db, portfolio, store, until, sectors, cache)
             except PortfolioError as exc:
                 typer.echo(f"  [{portfolio.name}] {exc}", err=True)
                 continue
@@ -753,7 +762,7 @@ def run_cycle(
             markets = [Market(portfolio.market)] if portfolio else []
         else:
             markets = [market] if market is not None else active_markets(store, db)
-        has_portfolios = bool(list_portfolios(db))
+        has_portfolios = bool(list_portfolios(db, include_recommendations=True))
     if not markets:
         typer.echo(f"'{only}' adında portföy yok. Mevcutlar: borsa portfolio list", err=True)
         return []
@@ -1132,6 +1141,47 @@ def tahmin(
                 f"  {HORIZON_TITLES[item.horizon]:<8} olasılık {pct(item.probability, 0):>5}  "
                 f"aralık {pct(item.low)} … {pct(item.high)} (orta {pct(item.mid)})  [{mark}]"
             )
+
+
+# --- borsa oner / onerilerim -------------------------------------------------------------
+
+
+@app.command()
+def oner(
+    istek: Annotated[list[str], typer.Argument(help="Tutar, para birimi ve süre, ör. 50000 TL 3a")],
+) -> None:
+    """Tutar ve süreye göre öneri (trend stratejisi + risk kuralları); sanal olarak izlenir."""
+    from borsa_asistani.forecast.service import load_models
+    from borsa_asistani.notify.messages import advice_text
+    from borsa_asistani.recommend.request import USAGE, RequestError, parse_request
+    from borsa_asistani.recommend.service import RecommendationError, recommend
+
+    settings = get_settings()
+    try:
+        request = parse_request(" ".join(istek))
+    except RequestError as exc:
+        typer.echo(f"{exc}\n{USAGE.replace('/oner', 'borsa oner')}", err=True)
+        raise typer.Exit(2) from exc
+    with _db() as db:
+        try:
+            advice = recommend(
+                db, _store(), settings, request.market, request.amount, request.horizon
+            )
+        except RecommendationError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(1) from exc
+    typer.echo(_plain(advice_text(advice, load_models(settings.data_dir, request.market))))
+
+
+@app.command()
+def onerilerim() -> None:
+    """Önerilerin sonuçları ve isabet oranı."""
+    from borsa_asistani.notify.messages import recommendations_text
+    from borsa_asistani.recommend.service import hit_rate, outcomes
+
+    with _db() as db:
+        items = outcomes(db, _store(), get_settings())
+        typer.echo(_plain(recommendations_text(items, hit_rate(items))))
 
 
 # --- borsa web ------------------------------------------------------------------------

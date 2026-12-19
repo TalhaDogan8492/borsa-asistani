@@ -24,6 +24,7 @@ from borsa_asistani.analysis.snapshot import snapshot
 from borsa_asistani.core.config import Settings
 from borsa_asistani.core.markets import STOCK_MARKETS, Market, spec
 from borsa_asistani.data.factors import FACTORS
+from borsa_asistani.forecast.features import HORIZON_TITLES
 from borsa_asistani.notify.messages import exposure_text
 from borsa_asistani.portfolio.db import Event, Order, OrderSide, OrderStatus, Portfolio
 from borsa_asistani.portfolio.manager import get_portfolio, list_portfolios
@@ -33,6 +34,7 @@ from borsa_asistani.portfolio.stats import (
     portfolio_stats,
     scaled_benchmark,
 )
+from borsa_asistani.recommend.service import outcomes
 from borsa_asistani.storage.bars import BarStore
 
 #: BIST: THYAO; ABD: F, BRK-B
@@ -102,12 +104,15 @@ def dashboard(db: Session, store: BarStore, settings: Settings) -> dict:
             bench_series.append({"name": name, "points": _points(scaled - 1, 100)})
 
     events = list(db.scalars(select(Event).order_by(Event.id.desc()).limit(10)))
-    pending = [(p, order) for p in portfolios for order in p.pending_orders]
+    everything = list_portfolios(db, include_recommendations=True)
+    pending = [(p, order) for p in everything for order in p.pending_orders]
     return {
         "cards": cards,
         "chart": {"kind": "returns", "series": series, "benchmarks": bench_series},
         "events": [(event.portfolio.name, event) for event in events],
         "pending": pending,
+        "recommendations": list(reversed(outcomes(db, store, settings))),
+        "horizons": HORIZON_TITLES,
     }
 
 
@@ -166,6 +171,8 @@ def portfolio_page(
     return {
         "portfolio": portfolio,
         "stats": stats,
+        "recommendation": portfolio.recommendation,
+        "horizons": HORIZON_TITLES,
         "benchmark": benchmark_name,
         "positions": rows,
         "pending": portfolio.pending_orders,
@@ -279,7 +286,7 @@ def stock_page(
     holdings = []
     markers = []
     fills = []
-    for portfolio in list_portfolios(db, market):
+    for portfolio in list_portfolios(db, market, include_recommendations=True):
         for position in portfolio.positions:
             if position.symbol == symbol:
                 holdings.append((portfolio.name, position))

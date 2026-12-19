@@ -4,7 +4,7 @@
 {% block head %}{% if cards %}{{ chart_script() }}{% endif %}{% endblock %}
 {% block content %}
 <h1>Özet</h1>
-{% if not cards %}
+{% if not cards and not recommendations %}
 <div class="card empty">
   <h2>Henüz portföy yok</h2>
   <p class="muted">Bilgisayarda bir sanal portföy oluşturup günlük döngüyü çalıştırın:</p>
@@ -12,6 +12,7 @@
 uv run borsa run</pre>
 </div>
 {% else %}
+{% if cards %}
 <div class="cards">
   {% for card in cards %}
   {% set p, s = card.portfolio, card.stats %}
@@ -38,6 +39,34 @@ uv run borsa run</pre>
   <p class="muted small">Her portföyün başlangıcından bu yana yüzde getirisi; her piyasanın endeksi o piyasadaki en eski portföyün ilk gününden itibaren.</p>
   {{ chart_box("ozet-grafik", chart) }}
 </section>
+{% endif %}
+
+{% if recommendations %}
+<section class="card">
+  <h2 class="card-title">Öneriler</h2>
+  <p class="muted small">Telegram'daki <code>/oner</code> ile verilen öneriler, sanal portföy olarak. Trend stratejisinden üretilir; süre dolunca kapatılır.</p>
+  <div class="scroll-x">
+  <table>
+    <thead><tr><th>Öneri</th><th>Süre</th><th>Durum</th><th class="num">Tutar</th>
+      <th class="num">Değer</th><th class="num">Getiri</th><th class="num">Endeks</th></tr></thead>
+    <tbody>
+    {% for item in recommendations %}
+    {% set p, s, r = item.portfolio, item.stats, item.recommendation %}
+    <tr>
+      <td><a href="/portfoy/{{ p.name | urlencode }}">{{ p.name }}</a></td>
+      <td>{{ horizons[r.horizon] }}</td>
+      <td>{% if r.closed %}{{ r.closed | day }} kapandı{% elif not item.started %}alış bekliyor{% else %}{{ r.due | day }} bitiyor{% endif %}</td>
+      <td class="num">{{ p.initial_cash | num }} {{ p.currency }}</td>
+      <td class="num">{{ s.equity | num }} {{ p.currency }}</td>
+      <td class="num {{ s.total_return | tone }}">{{ s.total_return | spct }}</td>
+      <td class="num">{% if item.started and s.benchmark_return is not none %}{{ item.benchmark }} {{ s.benchmark_return | spct }}{% else %}—{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endif %}
 
 <div class="grid-2">
   <section class="card">

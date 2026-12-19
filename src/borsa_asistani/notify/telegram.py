@@ -51,7 +51,15 @@ from borsa_asistani.portfolio.manager import (
     active_markets,
     get_portfolio,
     list_portfolios,
+    list_recommendations,
     unnotified_events,
+)
+from borsa_asistani.recommend.request import USAGE, RequestError, parse_request
+from borsa_asistani.recommend.service import (
+    RecommendationError,
+    hit_rate,
+    outcomes,
+    recommend,
 )
 from borsa_asistani.storage.bars import BarStore
 from borsa_asistani.storage.instruments import load_sectors
@@ -71,6 +79,8 @@ COMMANDS = [
     ("performans", "Portföy getirisi ve endeks karşılaştırması"),
     ("neden", "Hareketin nedenleri, ör. /neden THYAO 1a (1g, 1h, 1a, 3a)"),
     ("tahmin", "Tahmin modelleri; /tahmin THYAO: 1 hafta, 1 ay, 3 ay tahmini"),
+    ("oner", "Tutar ve süreye göre öneri, ör. /oner 50000 TL 3a veya /oner 2000 USD 1a"),
+    ("onerilerim", "Önerilerin sonuçları ve isabet oranı"),
     ("yardim", "Komut listesi"),
 ]
 
@@ -299,11 +309,15 @@ class Commands:
                 if portfolio is None:
                     return [f"'{messages.esc(args[0])}' adında portföy yok."]
                 return [messages.portfolio_text(portfolio)]
-            return messages.portfolios_text(list_portfolios(db))
+            tracked = len(list_recommendations(db, open_only=True))
+            return messages.portfolios_text(list_portfolios(db), tracked)
 
     def sinyaller(self, args: Sequence[str]) -> list[str]:
         with self.services.open_db() as db:
-            return [messages.signals_text(list_portfolios(db))]
+            strategies = list_portfolios(db)
+            # Öneriler çoğu gün emir vermez; yalnızca bekleyen emri olanlar gösterilir
+            tracked = [r.portfolio for r in list_recommendations(db, open_only=True)]
+            return [messages.signals_text(strategies + [p for p in tracked if p.pending_orders])]
 
     def hisse(self, args: Sequence[str]) -> list[str]:
         if not args:
@@ -320,7 +334,7 @@ class Commands:
         with self.services.open_db() as db:
             holdings = [
                 (p.name, pos.mark_price / pos.entry_price - 1)
-                for p in list_portfolios(db, market)
+                for p in list_portfolios(db, market, include_recommendations=True)
                 for pos in p.positions
                 if pos.symbol == symbol
             ]
@@ -376,6 +390,29 @@ class Commands:
         return [
             messages.forecast_text(symbol, market, items, load_models(settings.data_dir, market))
         ]
+
+    def oner(self, args: Sequence[str]) -> list[str]:
+        usage = messages.esc(USAGE)
+        if not args:
+            return [usage]
+        try:
+            request = parse_request(" ".join(args))
+        except RequestError as exc:
+            return [f"{messages.esc(exc)}\n{usage}"]
+        store, settings = self.services.store, self.services.settings
+        with self.services.open_db() as db:
+            try:
+                advice = recommend(
+                    db, store, settings, request.market, request.amount, request.horizon
+                )
+            except RecommendationError as exc:
+                return [messages.esc(exc)]
+        return [messages.advice_text(advice, load_models(settings.data_dir, request.market))]
+
+    def onerilerim(self, args: Sequence[str]) -> list[str]:
+        with self.services.open_db() as db:
+            items = outcomes(db, self.services.store, self.services.settings)
+            return [messages.recommendations_text(items, hit_rate(items))]
 
     def performans(self, args: Sequence[str]) -> list[str]:
         settings = self.services.settings
