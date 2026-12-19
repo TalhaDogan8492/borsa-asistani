@@ -9,7 +9,8 @@ Sinyaller ve günlük raporlar Telegram'a gelir; portföy ve analizler web panel
 Bir hissenin hareketinin ne kadarının piyasadan, sektörden, kurdan, emtiadan ve faizden,
 ne kadarının şirkete özel olduğu ayrıştırılır (`/neden`). 1 hafta, 1 ay ve 3 ay için tahmin
 modelleri önceden yazılmış bir başarı ölçütüyle sınanır; ölçütü geçmeyen model kullanılmaz
-(`/tahmin`).
+(`/tahmin`). Tutar ve süre söylenince trend stratejisinden hisse önerir, her öneriyi sanal
+portföy olarak izler ve sonucunu endeksle karşılaştırır (`/oner`, `/onerilerim`).
 
 > **Uyarı:** Bu proje eğitim ve kişisel kullanım amaçlıdır. Üretilen sinyaller ve
 > raporlar yatırım tavsiyesi değildir.
@@ -180,6 +181,8 @@ uv run borsa bot --no-schedule    # yalnızca komutlar
 | `/performans` | Portföy getirisi, aynı dönemde piyasanın endeksi (XU100/SPY), en büyük düşüş, işlem istatistikleri |
 | `/neden THYAO`, `/neden AAPL 3a` | Hareketin etkenlere ayrışması, dönemdeki KAP/bilanço olayları, makro bağlam (bkz. [Etken analizi](#etken-analizi-neden-hareket-etti)) |
 | `/tahmin`, `/tahmin THYAO` | Tahmin modellerinin deneme sonucu ve isabeti; hissenin 1 hafta / 1 ay / 3 ay tahmini (yalnızca ölçütü geçen süreler; bkz. [Tahmin modelleri](#tahmin-modelleri-1-hafta-1-ay-3-ay)) |
+| `/oner 50000 TL 3a`, `/oner 2000 USD 1a` | Tutara ve süreye göre hisse önerisi; sanal portföy olarak izlenir (bkz. [Öneriler](#öneriler)) |
+| `/onerilerim` | Önerilerin güncel durumu, sonuçları ve isabet oranı |
 | `/yardim` | Komut listesi |
 
 Günlük rapor her portföy için değeri ve günlük değişimi, gerçekleşen alış/satışları, kapanan
@@ -270,6 +273,65 @@ bulunamadı; modeller şimdilik kullanılmıyor. Kayıt, gerçekten görülmemi�
 ölçmeye devam eder. Yeni veri kaynakları (bilanço oranları, haber analizi) eklendikçe ölçüt
 yeniden uygulanır.
 
+### Öneriler
+
+```bash
+uv run borsa oner 50000 TL 3a     # Telegram'da: /oner 50000 TL 3a
+uv run borsa oner 2000 USD 1a     # dolar → ABD hisseleri
+uv run borsa onerilerim           # sonuçlar ve isabet oranı
+```
+
+Para birimi piyasayı belirler: TL → BIST, USD → ABD. Süre `1h` (1 hafta), `1a` (1 ay) veya `3a`
+(3 ay); `50.000 TL 3 ay`, `50 bin TL 1 hafta` gibi yazımlar da olur.
+
+- **Nereden geliyor:** Öneriler **trend stratejisinden** ve sanal cüzdanla aynı risk kurallarından
+  gelir: en fazla 10 hisse, hisse başına tutarın en fazla %10'u, aynı sektörden en fazla 3. Tahmin
+  modelleri başarı ölçütünü geçmediği için kullanılmaz. Trend stratejisinin süre kavramı yoktur;
+  süre hisse seçimini değiştirmez, yalnızca önerinin ne kadar izleneceğini belirler.
+- **Tutara uyarlama:** Yalnızca tam lot/adet alınır. Bir birimi bile hisse başı paya sığmayan hisse
+  atlanır, yerine sıradaki gelir ve atlananlar yazılır. Artan para nakitte kalır.
+- **İzleme:** Her öneri `oneri-N` adlı bir sanal portföydür. Alışlar, önerinin istendiği andan
+  **sonraki** ilk açılışta yapılır (seans sürerken istenen öneri o günün geçmiş açılışından alınmış
+  sayılmaz). Trendi bozulan hisse ertesi açılışta satılır ve haber verilir; yerine yenisi alınmaz.
+  Süre dolunca kalanlar o günün kapanışından satılır; o gün kilitli olan hisse, işlem gördüğü ilk
+  açılışı bekler.
+- **İsabet:** `/onerilerim` süresi dolan önerilerin kaçının kazandırdığını ve kaçının kendi endeksini
+  (XU100, SPY) geçtiğini maliyetler sonrası gösterir. Aynı istek aynı veriyle tekrarlanırsa ikinci
+  kez sayılmaz. Veri 3 işlem gününden eskiyse öneri verilmez.
+
+Stratejinin 2020 – Aralık 2026 sonucu (10 pozisyon, sektör sınırı 3, maliyetler sonrası); `/oner`
+yanıtı da bunu yazar:
+
+| | Trend yıllık | Endeks yıllık | Trend Sharpe | Endeks Sharpe | Trend en büyük düşüş | Endeks en büyük düşüş |
+| --- | --- | --- | --- | --- | --- | --- |
+| BIST (XU100) | %38,1 | %37,7 | 1,18 | 1,30 | -%43 | -%32 |
+| ABD (SPY) | %19,8 | %11,4 | 0,73 | 0,64 | -%31 | -%34 |
+
+Yani **BIST'te trend stratejisi endeksi belirgin şekilde geçmedi**; getirisi aynı düzeyde, dalgalanması
+daha fazlaydı. ABD'de 2023 sonunda endeksin gerisindeydi, fark 2024 ve 2026'dan geliyor. BIST satırı
+[tahmin modellerindeki](#tahmin-modelleri-1-hafta-1-ay-3-ay) işlem hacmi kuralıyla ölçüldü; kural
+olmadan yıllık %43 görünür, ama o sonuç hayatta kalma yanlılığına daha açıktır (Sharpe yine
+endeksin altında: 1,28). Öneriler bu
+backtest'ten farklıdır: süreyle sınırlıdır ve satılan hissenin yerine yenisi alınmaz. Bu yüzden
+önerilerin kendisi de ayrıca denendi: 2020'den beri her ayın 1'i ve 15'i akşamı 100.000 TL/USD'lik
+öneri verilseydi (aynı kod, maliyetler sonrası):
+
+| | Öneri sayısı | Endeksi geçen | Endeksle ortalama fark |
+| --- | --- | --- | --- |
+| BIST 1 hafta | 167 | %37 | -1,2 puan |
+| BIST 1 ay | 166 | %49 | -0,2 puan |
+| BIST 3 ay | 162 | %54 | +1,9 puan |
+| ABD 1 hafta | 167 | %48 | -0,2 puan |
+| ABD 1 ay | 166 | %52 | +0,3 puan |
+| ABD 3 ay | 162 | %48 | +1,6 puan |
+
+**BIST'te 1 haftalık öneriler endeksin belirgin gerisinde kaldı:** bu kadar kısa sürede alım-satım
+maliyeti (~%0,5) tek başına büyük bir yüktür. 3 aylık önerilerin dönemleri üst üste bindiği için
+bağımsız deneme sayısı göründüğünden çok daha azdır. BIST satırlarında işlem hacmi kuralı yoktur
+(öneriler bugünün listesinden seçilir), yani hayatta kalma yanlılığı nedeniyle iyimserdirler. Bu
+ölçüm yalnızca bilgi içindir; kurallar sonuca bakılarak değiştirilmedi. Asıl ölçü, önceden
+bilinmeyen günlerdeki `/onerilerim` kaydıdır.
+
 ### Web paneli
 
 Portföyler, grafikler ve sinyal geçmişi tarayıcıda izlenir. Panel yalnızca okur; portföyleri
@@ -294,7 +356,7 @@ uv run borsa web --no-auth        # parolasız (yalnızca 127.0.0.1 üzerinde)
 
 | Sayfa | İçerik |
 | --- | --- |
-| Özet | Portföy kartları (değer, günlük/toplam getiri, piyasanın endeksi), getiri grafiği, bekleyen emirler, son olaylar |
+| Özet | Öneriler, portföy kartları (değer, günlük/toplam getiri, piyasanın endeksi), getiri grafiği, bekleyen emirler, son olaylar |
 | Portföy | Değer ve endeks (XU100/SPY) grafiği, düşüş ve işlem istatistikleri, pozisyonlar, kapanan işlemler |
 | Hisseler | Piyasa sekmeleri (BIST, ABD); son fiyat, günlük ve ~1 aylık değişim; arama ve sıralama |
 | Hisse | Mum grafiği, SMA50/200, hacim, portföy işlemleri; indikatörler ve strateji durumu |
@@ -370,6 +432,7 @@ CI (lint + test) geçmeden birleştirme yapılmaz.
 | `src/borsa_asistani/storage` | Parquet + DuckDB fiyat deposu, hisse/sektör bilgisi |
 | `src/borsa_asistani/analysis` | Teknik indikatörler (SMA, EMA, RSI, MACD, ATR...), etken analizi ve "neden hareket etti" |
 | `src/borsa_asistani/forecast` | Tahmin modelleri: özellikler, LightGBM, yıl yıl deneme, ayar, tahmin kaydı |
+| `src/borsa_asistani/recommend` | Bütçe ve süreye göre öneri: isteğin okunması, önerinin hazırlanması, izleme, isabet |
 | `src/borsa_asistani/strategies` | Strateji arayüzü, trend takibi, ortalamaya dönüş |
 | `src/borsa_asistani/trading` | Backtest ve sanal cüzdanın ortak kuralları: risk, emir planı, gerçekleşme |
 | `src/borsa_asistani/backtest` | Backtest motoru, performans ölçütleri, HTML rapor |
