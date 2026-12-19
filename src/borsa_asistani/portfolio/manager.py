@@ -16,6 +16,10 @@ bölünme/bedelsiz düzeltmesi yapıyor).
 
 Her portföy tek bir piyasada çalışır: o piyasanın hisseleri, işlem takvimi,
 fiyat adımı ve para birimi kullanılır.
+
+Öneri portföyleri (`Portfolio.recommendation`, bkz. `borsa_asistani.recommend`) aynı
+döngüden geçer, iki farkla: alışlar yalnızca öneri anında planlananlardır (satılanın
+yerine yenisi alınmaz) ve süre dolduğu günün kapanışında kalan pozisyonlar satılır.
 """
 
 from collections.abc import Mapping
@@ -27,6 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from borsa_asistani.analysis.indicators import atr as atr_indicator
+from borsa_asistani.backtest.report import num, pct
 from borsa_asistani.core.clock import TradingCalendar
 from borsa_asistani.core.logger import get_logger
 from borsa_asistani.core.markets import STOCK_MARKETS, Market, spec
@@ -37,6 +42,7 @@ from borsa_asistani.portfolio.db import (
     OrderStatus,
     Portfolio,
     Position,
+    Recommendation,
     Snapshot,
     Trade,
 )
@@ -83,6 +89,10 @@ class SessionReport:
     initial_cash: float = 0.0
     positions: int = 0
     market: Market = Market.BIST
+    #: Öneri portföyünde sürenin dolacağı gün (strateji portföylerinde None)
+    due: date | None = None
+    #: Önerinin süresi bu gün doldu ve portföy kapatıldı
+    finished: bool = False
 
     @property
     def currency(self) -> str:
@@ -107,7 +117,9 @@ def create_portfolio(
     strategy_params: dict | None = None,
     use_ticks: bool = True,
     market: Market = Market.BIST,
+    commit: bool = True,
 ) -> Portfolio:
+    """Yeni portföy. `commit=False`: çağıran aynı işlemde başka kayıtlar da ekleyecek."""
     if strategy not in STRATEGIES:
         raise PortfolioError(f"Bilinmeyen strateji: {strategy}")
     if initial_cash <= 0:
@@ -132,7 +144,10 @@ def create_portfolio(
         use_ticks=use_ticks,
     )
     db.add(portfolio)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return portfolio
 
 
@@ -140,11 +155,32 @@ def get_portfolio(db: Session, name: str) -> Portfolio | None:
     return db.scalar(select(Portfolio).where(Portfolio.name == name))
 
 
-def list_portfolios(db: Session, market: Market | None = None) -> list[Portfolio]:
-    """Portföyler (ada göre); `market` verilirse yalnızca o piyasanınkiler."""
-    query = select(Portfolio).order_by(Portfolio.name)
+def list_portfolios(
+    db: Session, market: Market | None = None, include_recommendations: bool = False
+) -> list[Portfolio]:
+    """Strateji portföyleri (ada göre); `market` verilirse yalnızca o piyasanınkiler.
+
+    `include_recommendations=True` ise arkasından, süresi dolmamış öneri portföyleri
+    de gelir (eskiden yeniye).
+    """
+    query = select(Portfolio).where(~Portfolio.recommendation.has()).order_by(Portfolio.name)
     if market is not None:
         query = query.where(Portfolio.market == Market(market).value)
+    portfolios = list(db.scalars(query))
+    if include_recommendations:
+        portfolios += [r.portfolio for r in list_recommendations(db, market, open_only=True)]
+    return portfolios
+
+
+def list_recommendations(
+    db: Session, market: Market | None = None, open_only: bool = False
+) -> list[Recommendation]:
+    """Öneriler (eskiden yeniye); `open_only`: yalnızca süresi dolmamış olanlar."""
+    query = select(Recommendation).join(Recommendation.portfolio).order_by(Recommendation.id)
+    if market is not None:
+        query = query.where(Portfolio.market == Market(market).value)
+    if open_only:
+        query = query.where(Recommendation.closed.is_(None))
     return list(db.scalars(query))
 
 
@@ -152,7 +188,7 @@ def active_markets(store: BarStore, db: Session) -> list[Market]:
     """Günlük döngünün işleyeceği piyasalar: BIST her zaman, diğerleri verisi/portföyü varsa."""
     markets = [Market.BIST]
     for market in STOCK_MARKETS[1:]:
-        if store.symbols(market) or list_portfolios(db, market):
+        if store.symbols(market) or list_portfolios(db, market, include_recommendations=True):
             markets.append(market)
     return markets
 
@@ -169,15 +205,26 @@ def unnotified_events(db: Session) -> list[Event]:
 # --- günlük döngü ---------------------------------------------------------------
 
 
-class _MarketData:
-    """Bir çalıştırmada kullanılan fiyat ve sinyal tabloları (bir kez hesaplanır)."""
+class MarketData:
+    """Bir çalıştırmada kullanılan fiyat ve sinyal tabloları (bir kez hesaplanır).
 
-    def __init__(self, store: BarStore, market: Market, strategy: Strategy, risk: RiskConfig):
+    `start` verilirse yalnızca o günden sonrası yüklenir (stratejinin geriye baktığı
+    gün sayısından uzun olmalı).
+    """
+
+    def __init__(
+        self,
+        store: BarStore,
+        market: Market,
+        strategy: Strategy,
+        risk: RiskConfig,
+        start: date | None = None,
+    ):
         self.bars: dict[str, pd.DataFrame] = {}
         self.signals: dict[str, pd.DataFrame] = {}
         self.atr: dict[str, pd.Series] = {}
         for symbol in store.symbols(market):
-            bars = store.read(market, symbol)
+            bars = store.read(market, symbol, start=start)
             if bars.empty:
                 continue
             self.bars[symbol] = bars.set_index("date")
@@ -223,6 +270,28 @@ class _MarketData:
         return Signal(hold, score)
 
 
+class MarketCache:
+    """Art arda işlenen portföyler aynı tabloları kullanıyorsa yeniden hesaplanmasın.
+
+    Aynı anda birçok öneri izlenebilir; hepsi aynı piyasa ve stratejiyi kullanır.
+    Bellek büyümesin diye yalnızca son kullanılan tablo tutulur.
+    """
+
+    def __init__(self) -> None:
+        self._key: tuple | None = None
+        self._data: MarketData | None = None
+
+    def get(
+        self, store: BarStore, market: Market, strategy: Strategy, risk: RiskConfig
+    ) -> MarketData:
+        key = (store.root, market, strategy.name, repr(strategy), risk.atr_period)
+        if self._data is None or key != self._key:
+            self._data = None  # yenisi yüklenirken eskisi bellekte durmasın
+            self._data = MarketData(store, market, strategy, risk)
+            self._key = key
+        return self._data
+
+
 def _event(portfolio: Portfolio, day: date, kind: str, message: str, report: SessionReport):
     event = Event(day=day, kind=kind, message=message)
     portfolio.events.append(event)
@@ -253,7 +322,7 @@ def _close(
     return trade
 
 
-def _adjust_for_splits(portfolio: Portfolio, market: _MarketData, day: date, report: SessionReport):
+def _adjust_for_splits(portfolio: Portfolio, market: MarketData, day: date, report: SessionReport):
     for position in portfolio.positions:
         current = market.close_on(position.symbol, position.mark_date)
         if current is None or current <= 0:
@@ -279,7 +348,7 @@ def _adjust_for_splits(portfolio: Portfolio, market: _MarketData, day: date, rep
 
 def _execute_orders(
     portfolio: Portfolio,
-    market: _MarketData,
+    market: MarketData,
     day: date,
     risk: RiskConfig,
     costs: Costs,
@@ -344,7 +413,7 @@ def _execute_orders(
         report.filled.append(order)
 
 
-def _check_stops(portfolio: Portfolio, market: _MarketData, day: date, costs: Costs, report):
+def _check_stops(portfolio: Portfolio, market: MarketData, day: date, costs: Costs, report):
     for position in list(portfolio.positions):
         if position.stop_price is None:
             continue
@@ -398,12 +467,20 @@ def _blocked(
 
 def _plan(
     portfolio: Portfolio,
-    market: _MarketData,
+    market: MarketData,
     day: date,
     risk: RiskConfig,
     sectors: Mapping[str, str],
     report: SessionReport,
 ):
+    recommendation = portfolio.recommendation
+    if recommendation is not None and day >= recommendation.due:
+        # süre dolduğunda kilitli olduğu için satılamayanlar
+        for position in portfolio.positions:
+            order = Order(symbol=position.symbol, side=OrderSide.SELL, reason="süre", plan_date=day)
+            portfolio.orders.append(order)
+            report.planned.append(order)
+        return
     signals = {}
     for symbol in market.bars:
         signal = market.signal_on(symbol, day)
@@ -413,10 +490,24 @@ def _plan(
     calendar = portfolio.market_spec.calendar
     blocked = _blocked(portfolio, day, risk, calendar)
     plan = plan_orders(held, signals, equity_of(portfolio), risk, sectors, blocked)
+    # Satılamayan (kilitli) hissenin emri her gün yenilenir; uyarısı bir kez verilir
+    already_selling = {o.symbol for o in portfolio.orders if o.side == OrderSide.SELL}
     for symbol in plan.sells:
         order = Order(symbol=symbol, side=OrderSide.SELL, reason="sinyal", plan_date=day)
         portfolio.orders.append(order)
         report.planned.append(order)
+    if recommendation is not None:
+        for symbol in plan.sells:
+            if symbol in already_selling:
+                continue
+            _event(
+                portfolio,
+                day,
+                "öneri",
+                f"{symbol}: trend bozuldu, öneri portföyünde sonraki açılışta satılacak",
+                report,
+            )
+        return  # önerinin listesi sabittir: satılanın yerine yenisi alınmaz
     for buy in plan.buys:
         order = Order(
             symbol=buy.symbol, side=OrderSide.BUY, reason="sinyal", plan_date=day, budget=buy.budget
@@ -425,7 +516,57 @@ def _plan(
         report.planned.append(order)
 
 
-def _mark(portfolio: Portfolio, market: _MarketData, day: date) -> None:
+def _close_recommendation(
+    portfolio: Portfolio, market: MarketData, day: date, costs: Costs, report: SessionReport
+) -> None:
+    """Süresi dolan önerinin kalan pozisyonlarını satar; hepsi satıldıysa öneriyi kapatır.
+
+    Satış günü baştan bellidir (fiyata bakılarak seçilmez); bu yüzden ertesi açılışı
+    beklemeden, sürenin son kapanışından yapılır. O gün kilitli olan veya işlem
+    görmeyen hisse satılamaz: `_plan` emrini verir, ilk işlem gördüğü açılışta satılır
+    ve öneri o gün kapanır.
+    """
+    due = portfolio.recommendation.due
+    for position in list(portfolio.positions) if day == due else []:
+        bar = market.bar(position.symbol, day)
+        if bar is None or not can_trade(bar["open"], bar["high"], bar["low"]):
+            continue
+        price = sell_price(float(bar["close"]), costs)
+        trade = _close(portfolio, position, day, price, "süre", costs)
+        order = Order(
+            symbol=trade.symbol,
+            side=OrderSide.SELL,
+            reason="süre",
+            plan_date=day,
+            status=OrderStatus.FILLED,
+            fill_date=day,
+            fill_price=price,
+            shares=trade.shares,
+            commission=trade.shares * price * costs.commission_rate,
+        )
+        portfolio.orders.append(order)
+        report.filled.append(order)
+        report.closed.append(trade)
+    if portfolio.positions:
+        if day == due:
+            names = ", ".join(p.symbol for p in portfolio.positions)
+            message = f"süre doldu ama {names} kilitli; işlem gördüğü ilk açılışta satılacak"
+            _event(portfolio, day, "öneri", message, report)
+        return
+    portfolio.recommendation.closed = day
+    report.finished = True
+    total = portfolio.cash / portfolio.initial_cash - 1
+    _event(
+        portfolio,
+        day,
+        "öneri",
+        f"önerinin süresi doldu: {num(portfolio.initial_cash)} → {num(portfolio.cash)} "
+        f"{portfolio.currency} ({'+' if total > 0 else ''}{pct(total)})",
+        report,
+    )
+
+
+def _mark(portfolio: Portfolio, market: MarketData, day: date) -> None:
     """Pozisyonları o günün kapanışıyla değerler (işlem görmediyse fiyat değişmez)."""
     for position in portfolio.positions:
         close = market.close_on(position.symbol, day)
@@ -439,12 +580,17 @@ def run_portfolio(
     store: BarStore,
     until: date,
     sectors: Mapping[str, str] | None = None,
+    cache: MarketCache | None = None,
 ) -> list[SessionReport]:
     """Portföyü `until` gününe kadar (dahil) işler; işlenen her gün için rapor döner.
 
     `until` portföyün piyasasının günüdür (ör. `calendar.last_completed_session()`);
-    `sectors` o piyasanın hisse -> sektör eşlemesidir.
+    `sectors` o piyasanın hisse -> sektör eşlemesidir. Birden çok portföy işlenecekse
+    ortak bir `cache` verin: aynı piyasa ve stratejinin tabloları bir kez hesaplanır.
     """
+    recommendation = portfolio.recommendation
+    if recommendation is not None and recommendation.closed is not None:
+        return []
     strategy = STRATEGIES[portfolio.strategy](**portfolio.strategy_params)
     risk = RiskConfig(**portfolio.risk)
     info = portfolio.market_spec
@@ -455,7 +601,7 @@ def run_portfolio(
         market=info.market,
     )
     sectors = sectors or {}
-    market = _MarketData(store, info.market, strategy, risk)
+    market = (cache or MarketCache()).get(store, info.market, strategy, risk)
     if market.dates.empty:
         raise PortfolioError(
             f"Depoda {info.market} fiyat verisi yok. Önce: borsa data update -m {info.market}"
@@ -482,6 +628,7 @@ def run_portfolio(
             previous_equity=previous,
             initial_cash=portfolio.initial_cash,
             market=info.market,
+            due=recommendation.due if recommendation is not None else None,
         )
         if portfolio.last_session is not None:
             _adjust_for_splits(portfolio, market, day, report)
@@ -490,6 +637,8 @@ def run_portfolio(
         for order in portfolio.pending_orders:  # işlenmemiş eski emir kalmasın
             order.status, order.note = OrderStatus.CANCELLED, "süresi doldu"
         _mark(portfolio, market, day)
+        if recommendation is not None and day >= recommendation.due:
+            _close_recommendation(portfolio, market, day, costs, report)
         invested = sum(p.value for p in portfolio.positions)
         portfolio.snapshots.append(
             Snapshot(
@@ -500,7 +649,8 @@ def run_portfolio(
                 positions=len(portfolio.positions),
             )
         )
-        _plan(portfolio, market, day, risk, sectors, report)
+        if not report.finished:
+            _plan(portfolio, market, day, risk, sectors, report)
         if portfolio.first_session is None:
             portfolio.first_session = day
         portfolio.last_session = day
@@ -509,4 +659,6 @@ def run_portfolio(
         previous = report.equity
         db.commit()
         reports.append(report)
+        if report.finished:
+            break
     return reports
