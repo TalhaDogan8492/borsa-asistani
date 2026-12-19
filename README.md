@@ -314,13 +314,13 @@ olmadan yıllık %43 görünür, ama o sonuç hayatta kalma yanlılığına daha
 endeksin altında: 1,28). Öneriler bu
 backtest'ten farklıdır: süreyle sınırlıdır ve satılan hissenin yerine yenisi alınmaz. Bu yüzden
 önerilerin kendisi de ayrıca denendi: 2020'den beri her ayın 1'i ve 15'i akşamı 100.000 TL/USD'lik
-öneri verilseydi (aynı kod, maliyetler sonrası):
+öneri verilseydi (aynı kod, maliyetler sonrası, fiyat adımı yuvarlaması kapalı):
 
 | | Öneri sayısı | Endeksi geçen | Endeksle ortalama fark |
 | --- | --- | --- | --- |
-| BIST 1 hafta | 167 | %37 | -1,2 puan |
-| BIST 1 ay | 166 | %49 | -0,2 puan |
-| BIST 3 ay | 162 | %54 | +1,9 puan |
+| BIST 1 hafta | 167 | %40 | -0,9 puan |
+| BIST 1 ay | 166 | %50 | +0,1 puan |
+| BIST 3 ay | 162 | %54 | +2,2 puan |
 | ABD 1 hafta | 167 | %48 | -0,2 puan |
 | ABD 1 ay | 166 | %52 | +0,3 puan |
 | ABD 3 ay | 162 | %48 | +1,6 puan |
@@ -329,7 +329,10 @@ backtest'ten farklıdır: süreyle sınırlıdır ve satılan hissenin yerine ye
 maliyeti (~%0,5) tek başına büyük bir yüktür. 3 aylık önerilerin dönemleri üst üste bindiği için
 bağımsız deneme sayısı göründüğünden çok daha azdır. BIST satırlarında işlem hacmi kuralı yoktur
 (öneriler bugünün listesinden seçilir), yani hayatta kalma yanlılığı nedeniyle iyimserdirler. Bu
-ölçüm yalnızca bilgi içindir; kurallar sonuca bakılarak değiştirilmedi. Asıl ölçü, önceden
+ölçüm yalnızca bilgi içindir; kurallar sonuca bakılarak değiştirilmedi. Bedelsiz sonrası düzeltilmiş
+eski fiyatlar birkaç kuruşa indiği için fiyat adımı yuvarlaması geçmişte gerçekte olmayan bir maliyet
+ekler (ilk ölçümde açıktı ve BIST'i 0,3 puan kadar kötü gösteriyordu); bu yüzden kapalı ölçülür.
+Bugünün fiyatlarıyla çalışan sanal portföylerde yuvarlama açıktır. Asıl ölçü, önceden
 bilinmeyen günlerdeki `/onerilerim` kaydıdır.
 
 ### Web paneli
