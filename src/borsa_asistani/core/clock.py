@@ -129,6 +129,18 @@ class TradingCalendar:
                 return day
         return self.previous_trading_day(day)
 
+    def last_opened_session(self, moment: datetime | None = None) -> date:
+        """Açılışı geçmiş en son işlem günü (o günün seansı sürüyor olabilir).
+
+        Bu andan sonra verilen bir emir en erken bunu izleyen işlem gününün
+        açılışında gerçekleşebilir.
+        """
+        local = self.now() if moment is None else self.to_local(moment)
+        day = local.date()
+        if self.is_trading_day(day) and local.time() >= self.session_open:
+            return day
+        return self.previous_trading_day(day)
+
     def trading_days(self, start: date, end: date) -> list[date]:
         """`start` ile `end` arasındaki (ikisi dahil) işlem günleri."""
         days = []

@@ -7,6 +7,7 @@ Tablolar:
 - `trades`: kapanan alım-satımlar (kâr/zarar)
 - `snapshots`: her işlem günü kapanışındaki portföy değeri
 - `events`: önemli olaylar (stop, bedelsiz düzeltmesi...) — bildirimler için
+- `recommendations`: `/oner` ile verilen öneriler; her biri bir sanal portföye bağlıdır (Faz 10)
 - `predictions`: tahmin modellerinin günlük tahminleri ve süresi dolunca sonuçları (Faz 9)
 
 Birden çok portföy aynı anda tutulabilir (ör. her strateji veya piyasa için bir
@@ -81,6 +82,11 @@ class Portfolio(Base):
         back_populates="portfolio", cascade="all, delete-orphan", order_by="Event.id"
     )
 
+    #: Portföy bir öneriyi izliyorsa o öneri (strateji portföylerinde None)
+    recommendation: Mapped["Recommendation | None"] = relationship(
+        back_populates="portfolio", cascade="all, delete-orphan", uselist=False
+    )
+
     @property
     def pending_orders(self) -> list["Order"]:
         return [o for o in self.orders if o.status == OrderStatus.PENDING]
@@ -126,7 +132,7 @@ class Order(Base):
     portfolio_id: Mapped[int] = mapped_column(ForeignKey("portfolios.id"))
     symbol: Mapped[str] = mapped_column(String(20))
     side: Mapped[str] = mapped_column(String(10))
-    #: "sinyal" veya "stop"
+    #: "sinyal", "stop" veya "süre" (önerinin süresi doldu)
     reason: Mapped[str] = mapped_column(String(20))
     #: Emrin planlandığı günün kapanışı (ertesi işlem günü açılışında uygulanır)
     plan_date: Mapped[date]
@@ -188,6 +194,33 @@ class Event(Base):
     notified: Mapped[bool] = mapped_column(default=False)
 
     portfolio: Mapped[Portfolio] = relationship(back_populates="events")
+
+
+class Recommendation(Base):
+    """Bir bütçe ve süre için verilen öneri.
+
+    Önerinin portföyü (`oneri-N`) sabit bir listeyi izler: yalnızca öneri anında
+    planlanan hisseler alınır, trendi bozulan satılır (yerine yenisi alınmaz), süre
+    dolunca kalanlar kapatılır. Tutar portföyün başlangıç nakdidir.
+    """
+
+    __tablename__ = "recommendations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    portfolio_id: Mapped[int] = mapped_column(ForeignKey("portfolios.id"), unique=True)
+    #: Süre anahtarı: "1h", "1a", "3a"
+    horizon: Mapped[str] = mapped_column(String(5))
+    #: Hisselerin hangi günün kapanışına göre seçildiği
+    signal_day: Mapped[date]
+    #: Öneri anında açılışı geçmiş son işlem günü; alışlar bunu izleyen açılıştadır
+    start: Mapped[date]
+    #: Sürenin dolduğu işlem günü (kapanışta portföy kapatılır)
+    due: Mapped[date]
+    #: Kapatıldığı gün (hâlâ izleniyorsa None)
+    closed: Mapped[date | None] = mapped_column(default=None)
+    created_at: Mapped[datetime] = mapped_column(default=_now)
+
+    portfolio: Mapped[Portfolio] = relationship(back_populates="recommendation")
 
 
 class Prediction(Base):

@@ -234,13 +234,21 @@ değerlendirilir; ölçüt sonuçlara bakılarak değiştirilmez.
 
 ### Faz 10 — Bütçe ve süreye göre öneri (v1.4)
 
-- [ ] Telegram `/oner <tutar> <TL|USD> <süre>` (ve serbest Türkçe: "50 binim var, 3 aylık ne önerirsin")
-- [ ] Öneri motoru: ilgili süre modeli → sıralama → risk kuralları (sektör, tek hisse sınırı,
-  çeşitlendirme) → lot/adet yuvarlama → gerekçeli liste
-- [ ] Kabul edilen öneri ayrı bir sanal portföy olarak açılır ve takip edilir
-- [ ] `/onerilerim`: geçmiş öneriler ve gerçekleşen sonuçları (isabet oranı)
+- [x] Telegram `/oner <tutar> <TL|USD> <süre>` (`borsa oner`)
+- [ ] Serbest Türkçe: "50 binim var, 3 aylık ne önerirsin" (Faz 12'deki dil modeliyle birlikte)
+- [x] Öneri motoru: trend stratejisinin sıralaması → risk kuralları (sektör, tek hisse sınırı,
+  çeşitlendirme) → lot/adet yuvarlama → gerekçeli liste. Süre modelleri Faz 9 ölçütünü
+  geçmediği için kullanılmıyor; geçen olursa bu adım yeniden ele alınır
+- [x] Her öneri ayrı bir sanal portföy olarak açılır ve takip edilir (onay adımı yok)
+- [x] `/onerilerim`: geçmiş öneriler ve gerçekleşen sonuçları (isabet oranı)
 
 **Bitti sayılır:** Öneri komutu çalışıyor; her öneri sanal olarak takip ediliyor ve puanlanıyor.
+
+**Durum (2026-12-19):** Tamam. `/oner` yanıtı önerinin trend stratejisinden geldiğini, modellerin
+ölçütü geçmediği için kullanılmadığını ve BIST'te trendin 2020'den beri endeksi belirgin şekilde
+geçmediğini her seferinde yazar. Geçmişe uygulanınca BIST'te 1 haftalık öneriler endeksin
+gerisinde, 1 aylıklar başa baş, 3 aylıklar biraz önde kaldı (sayılar README'de). Önerilerin gerçekten işe yarayıp yaramadığını `/onerilerim`
+kaydı gösterecek.
 
 ### Faz 11 — Gün içi izleme ve hızlı uyarılar (v1.5)
 

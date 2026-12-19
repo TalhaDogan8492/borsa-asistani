@@ -12,6 +12,13 @@
   · stop {{ (p.risk.stop_atr ~ " ATR") if p.risk.stop_atr else "yok" }}
   · sektör sınırı {{ p.risk.max_per_sector or "yok" }}
 </p>
+{% if recommendation %}
+<p class="muted small">
+  Öneri ({{ horizons[recommendation.horizon] }}) · {{ recommendation.signal_day | day }} kapanışına göre seçildi ·
+  {% if recommendation.closed %}{{ recommendation.closed | day }} günü süresi doldu ve kapatıldı{% else %}süre sonu {{ recommendation.due | day }}{% endif %} ·
+  satılan hissenin yerine yenisi alınmaz
+</p>
+{% endif %}
 
 <div class="tiles">
   {{ tile("Değer", s.equity | num ~ " " ~ p.currency, "nakit " ~ (s.cash | num) ~ " " ~ p.currency) }}

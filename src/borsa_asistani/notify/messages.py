@@ -24,6 +24,13 @@ from borsa_asistani.forecast.service import MarketModels
 from borsa_asistani.portfolio.db import Event, Order, OrderSide, Portfolio, Prediction, Trade
 from borsa_asistani.portfolio.manager import SessionReport, equity_of
 from borsa_asistani.portfolio.stats import portfolio_stats
+from borsa_asistani.recommend.service import (
+    REPLAY_RECORDS,
+    TREND_RECORDS,
+    Advice,
+    HitRate,
+    Outcome,
+)
 
 #: Telegram'ın tek mesajda kabul ettiği en fazla karakter
 MESSAGE_LIMIT = 4096
@@ -41,6 +48,9 @@ HELP = f"""<b>Borsa Asistanı</b>
 /tahmin — tahmin modellerinin durumu ve isabeti
 /tahmin <i>KOD</i> — 1 hafta, 1 ay, 3 ay için endeksi geçme olasılığı ve getiri aralığı
 (yalnızca başarı ölçütünü geçen modeller)
+/oner <i>TUTAR</i> TL|USD 1h|1a|3a — tutara ve süreye göre trend stratejisinden hisse önerisi;
+her öneri sanal portföy olarak izlenir (ör. /oner 50000 TL 3a, /oner 2000 USD 1a)
+/onerilerim — önerilerin sonuçları ve isabet oranı
 /yardim — bu mesaj
 
 Her işlem günü akşamı günlük rapor gelir (ABD raporu gece, sessiz); stop ve bedelsiz gibi
@@ -109,12 +119,47 @@ def daily_report(reports: Sequence[SessionReport]) -> list[str]:
     """`run_cycle()` sonucundan portföy başına bir rapor mesajı.
 
     Program birkaç gün çalışmadıysa bir portföy için birden çok gün işlenmiş
-    olabilir; bunlar tek mesajda, dönem olarak özetlenir.
+    olabilir; bunlar tek mesajda, dönem olarak özetlenir. Öneri portföyleri çok
+    sayıda olabileceği için hepsi tek mesajda toplanır.
     """
     grouped: dict[str, list[SessionReport]] = {}
     for report in reports:
         grouped.setdefault(report.portfolio, []).append(report)
-    return [_portfolio_report(items) for items in grouped.values()]
+    texts = [_portfolio_report(items) for items in grouped.values() if items[-1].due is None]
+    tracked = [items for items in grouped.values() if items[-1].due is not None]
+    if tracked:
+        texts.append(
+            "🎯 <b>Öneriler</b>\n\n" + "\n\n".join(_recommendation_report(i) for i in tracked)
+        )
+    return texts
+
+
+def _recommendation_report(reports: list[SessionReport]) -> str:
+    """Günlük rapordaki tek önerinin özeti: değer ve (varsa) o gün olanlar."""
+    first, last = reports[0], reports[-1]
+    change = last.equity / first.previous_equity - 1 if first.previous_equity else None
+    total = last.equity / last.initial_cash - 1 if last.initial_cash else None
+    state = "süresi doldu, kapatıldı" if last.finished else f"süre sonu {day_text(last.due)}"
+    several = len(reports) > 1
+    lines = [
+        f"<b>{esc(last.portfolio)}</b>{market_tag(last.market)} · {day_text(last.session)}",
+        f"{num(last.equity)} {last.currency} ({'dönem' if several else 'günlük'} "
+        f"{signed_pct(change)} · toplam {signed_pct(total)}) · {state}",
+    ]
+    lines += [
+        _filled_line(order, several, last.unit)
+        for report in reports
+        for order in report.filled
+        if order.side == OrderSide.BUY
+    ]
+    lines += [_trade_line(t, last.currency) for report in reports for t in report.closed]
+    lines += [
+        f"▫️ {esc(o.side)} {esc(o.symbol)} yapılamadı: {esc(o.note or 'iptal')}"
+        for report in reports
+        for o in report.cancelled
+    ]
+    lines += [f"{_planned_line(o, last.currency)}: sonraki açılışta" for o in last.planned]
+    return "\n".join(lines)
 
 
 def _portfolio_report(reports: list[SessionReport]) -> str:
@@ -154,7 +199,7 @@ def _portfolio_report(reports: list[SessionReport]) -> str:
     return "\n".join(lines)
 
 
-EVENT_ICONS = {"stop": "🛑", "bedelsiz": "ℹ️"}
+EVENT_ICONS = {"stop": "🛑", "bedelsiz": "ℹ️", "öneri": "🎯"}
 
 
 def alerts(items: Iterable[tuple[str, Event]]) -> str | None:
@@ -192,10 +237,15 @@ def portfolio_text(portfolio: Portfolio) -> str:
     return "\n".join(lines)
 
 
-def portfolios_text(portfolios: Sequence[Portfolio]) -> list[str]:
-    if not portfolios:
-        return ["Henüz portföy yok. Bilgisayarda: <code>borsa portfolio create</code>"]
-    return [portfolio_text(p) for p in portfolios]
+def portfolios_text(portfolios: Sequence[Portfolio], recommendations: int = 0) -> list[str]:
+    """Strateji portföyleri; `recommendations`: ayrıca izlenen öneri sayısı."""
+    if portfolios:
+        texts = [portfolio_text(p) for p in portfolios]
+    else:
+        texts = ["Henüz portföy yok. Bilgisayarda: <code>borsa portfolio create</code>"]
+    if recommendations:
+        texts[-1] += f"\n\n🎯 Ayrıca izlenen {recommendations} öneri var: /onerilerim"
+    return texts
 
 
 def signals_text(portfolios: Sequence[Portfolio]) -> str:
@@ -507,6 +557,205 @@ def forecast_text(
         ]
     else:
         lines += ["", "Modellerin deneme sonuçları ve isabeti: /tahmin"]
+    return "\n".join(lines)
+
+
+# --- öneriler ----------------------------------------------------------------------
+
+
+def _yearly(record_market: Market) -> tuple[str, str]:
+    record = TREND_RECORDS[record_market]
+    return pct(record.trend_yearly), pct(record.index_yearly)
+
+
+def advice_basis(market: Market, horizon: str, models: MarketModels) -> list[str]:
+    """Önerinin neye dayandığı: strateji, modellerin durumu ve stratejinin geçmişi."""
+    name = HORIZON_TITLES[horizon]
+    lines = [
+        "• Öneriler <b>trend stratejisinden</b> geliyor: 50 günlük ortalaması 200 günlüğün, "
+        "fiyatı da 200 günlüğün üstünde olan hisseler, son 6 aylık getirisine göre sıralanır. "
+        "Süre hisse seçimini değiştirmez, yalnızca izlemenin bitişini belirler.",
+    ]
+    if models.approved(horizon):
+        lines.append(
+            f"• Tahmin modelleri bu öneride <b>kullanılmadı</b>: {name} modeli başarı ölçütünü "
+            "geçti ama öneriler henüz yalnızca trend stratejisinden üretiliyor (/tahmin)."
+        )
+    else:
+        lines.append(
+            "• Tahmin modelleri <b>başarı ölçütünü geçmediği için kullanılmıyor</b> (/tahmin)."
+        )
+    bist, us = TREND_RECORDS[Market.BIST], TREND_RECORDS[Market.US]
+    (bist_trend, bist_index), (us_trend, us_index) = _yearly(Market.BIST), _yearly(Market.US)
+    if market is Market.BIST:
+        lines.append(
+            "• <b>BIST'te trend stratejisi 2020'den beri endeksi belirgin şekilde geçmedi</b>: "
+            f"yıllık {bist_trend}, XU100 {bist_index}. Üstelik daha dalgalıydı: Sharpe "
+            f"{_decimal(bist.trend_sharpe)} (XU100 {_decimal(bist.index_sharpe)}), en büyük düşüş "
+            f"{pct(bist.trend_drawdown, 0)} (XU100 {pct(bist.index_drawdown, 0)})."
+        )
+    else:
+        lines.append(
+            f"• ABD'de trend stratejisi 2020'den beri yıllık {us_trend}, SPY {us_index}. Ama "
+            "2023 sonunda endeksin gerisindeydi; fark 2024 ve 2026'dan geliyor. "
+            f"Sharpe {_decimal(us.trend_sharpe)} "
+            f"(SPY {_decimal(us.index_sharpe)}). <b>BIST'te ise aynı strateji endeksi belirgin "
+            f"şekilde geçmedi</b> (yıllık {bist_trend}, XU100 {bist_index})."
+        )
+    replay = REPLAY_RECORDS[(market, horizon)]
+    index = "XU100" if market is Market.BIST else "SPY"
+    lines.append(
+        f"• 2020'den beri ayda iki kez böyle bir {name}lık öneri verilseydi {index}'"
+        f"{'ü' if index == 'XU100' else 'yi'} geçme oranı <b>{pct(replay.beat_share, 0)}</b>, "
+        f"ortalama fark <b>{_points_text(replay.mean_excess)}</b> olurdu."
+    )
+    lines.append(
+        "• Bu geçmiş sonuçlar bugünkü endeks listesiyle ölçüldü; endeksten çıkmış şirketler "
+        "eksik olduğu için gerçekte daha düşük olmaları beklenir."
+    )
+    return lines
+
+
+def advice_text(advice: Advice, models: MarketModels) -> str:
+    """`/oner` yanıtı."""
+    info = advice.info
+    currency, unit = info.currency, info.unit
+    title = f" · {esc(advice.name)}" if advice.name else ""
+    lines = [
+        f"🎯 <b>Öneri{title}</b> · {esc(info.title)}",
+        f"{num(advice.amount)} {currency} · {HORIZON_TITLES[advice.horizon]} · "
+        f"{day_text(advice.signal_day)} kapanışına göre",
+    ]
+    if advice.stale_sessions:
+        lines.append(
+            f"⚠️ Veri {advice.stale_sessions} işlem günü geride; sinyaller değişmiş olabilir."
+        )
+    if advice.repeated:
+        lines.append("Bu öneri zaten izleniyor; ikinci kez kaydedilmedi.")
+    lines.append("")
+    if advice.picks:
+        rows = [f"{'Hisse':<6} {unit.capitalize():>6} {'Tutar':>10} {'6 ay':>8}"]
+        rows += [
+            f"{p.symbol:<6} {num(p.shares):>6} {num(p.amount):>10} {signed_pct(p.momentum):>8}"
+            for p in advice.picks
+        ]
+        lines.append("<pre>" + esc("\n".join(rows)) + "</pre>")
+        lines.append(
+            f"Nakitte kalan: {num(advice.leftover)} {currency}. Miktarlar son kapanışa göredir; "
+            "kesin sayı alış günündeki açılış fiyatıyla belli olur."
+        )
+    elif advice.too_expensive:
+        lines.append(
+            "Bu tutarla öneri çıkmadı: yükselen trenddeki hiçbir hissenin bir "
+            f"{unit}'i hisse başına düşen paya ({num(advice.amount / advice.risk.max_positions)} "
+            f"{currency}) sığmıyor. Tutarı artırmayı deneyin."
+        )
+    else:
+        lines.append(
+            "Şu anda kurallara uyan (yükselen trendde) hisse yok; strateji nakitte kalmayı "
+            "söylüyor. Öneri kaydedilmedi."
+        )
+    if 0 < len(advice.picks) < advice.risk.max_positions and not advice.too_expensive:
+        lines.append(
+            f"Kurallara şu anda yalnızca {len(advice.picks)} hisse uyuyor; "
+            "kalan pay nakitte bekler."
+        )
+    if advice.picks and advice.too_expensive:
+        lines.append(
+            "Paya sığmadığı için atlananlar: " + ", ".join(esc(s) for s in advice.too_expensive)
+        )
+    rules = (
+        f"Risk kuralları: en fazla {advice.risk.max_positions} hisse, hisse başına tutarın en "
+        f"fazla {pct(1 / advice.risk.max_positions, 0)} kadarı, aynı sektörden en fazla "
+        f"{advice.risk.max_per_sector} hisse."
+    )
+    unknown = [p.symbol for p in advice.picks if p.sector is None]
+    if unknown:
+        rules += f" Sektörü bilinmeyen {len(unknown)} hissede sektör sınırı uygulanamadı."
+    lines += [rules, "", "<b>Bu öneri neye dayanıyor?</b>"]
+    lines += advice_basis(advice.market, advice.horizon, models)
+    if advice.name:
+        lines += [
+            "",
+            "<b>İzleme</b>",
+            f"Sanal portföy <b>{esc(advice.name)}</b>: alışlar {day_text(advice.entry)} "
+            f"açılışında, süre sonu {day_text(advice.due)}. Trendi bozulan hisse ertesi açılışta "
+            "satılır ve haber verilir; yerine yenisi alınmaz. Sonuç: /onerilerim",
+        ]
+    lines += ["", DISCLAIMER]
+    return "\n".join(lines)
+
+
+#: `/onerilerim` yanıtında ayrıntısı gösterilen, süresi dolmuş en fazla öneri
+FINISHED_SHOWN = 10
+
+
+def _points_text(value: float) -> str:
+    """Getiri farkı: +1,3 puan."""
+    return f"{'+' if value > 0 else ''}{num(value * 100, 1)} puan"
+
+
+def _outcome_text(item: Outcome) -> str:
+    p, rec, stats = item.portfolio, item.recommendation, item.stats
+    end = rec.closed or rec.due
+    lines = [
+        f"<b>{esc(p.name)}</b>{market_tag(p.market)} · {num(p.initial_cash)} {p.currency} · "
+        f"{HORIZON_TITLES[rec.horizon]} · {day_text(rec.start)} → {day_text(end)}"
+    ]
+    if not item.started:
+        symbols = ", ".join(esc(o.symbol) for o in p.pending_orders)
+        lines.append(f"Alış sonraki açılışta: {symbols}" if symbols else "Alış bekleniyor.")
+        return "\n".join(lines)
+    text = f"{num(stats.equity)} {p.currency} (<b>{signed_pct(stats.total_return)}</b>)"
+    if stats.benchmark_return is not None:
+        text += (
+            f" · {esc(item.benchmark)} {signed_pct(stats.benchmark_return)} · "
+            f"fark {_points_text(stats.excess_return)}"
+        )
+    lines.append(text)
+    held = [
+        f"{esc(q.symbol)} {signed_pct(q.mark_price / q.entry_price - 1)}"
+        for q in sorted(p.positions, key=lambda q: q.mark_price / q.entry_price, reverse=True)
+    ]
+    if held:
+        lines.append("Elde: " + " · ".join(held))
+    early = [f"{esc(t.symbol)} {signed_pct(t.return_pct)}" for t in p.trades if t.reason != "süre"]
+    if early:
+        lines.append("Satılan: " + " · ".join(early))
+    missed = [esc(o.symbol) for o in p.orders if o.side == OrderSide.BUY and o.note]
+    if missed:
+        lines.append("Alınamayan: " + ", ".join(missed))
+    return "\n".join(lines)
+
+
+def recommendations_text(items: Sequence[Outcome], hits: HitRate | None) -> str:
+    """`/onerilerim` yanıtı: izlenen öneriler, sonuçlananlar ve isabet oranı."""
+    if not items:
+        return "Henüz öneri yok. Örnek: /oner 50000 TL 3a"
+    lines = ["🎯 <b>Önerilerim</b>"]
+    if hits is None:
+        lines.append("İsabet: henüz süresi dolan öneri yok.")
+    else:
+        lines.append(
+            f"İsabet ({hits.count} sonuçlanan öneri): {hits.profitable}/{hits.count} kazandırdı, "
+            f"ortalama getiri {signed_pct(hits.mean_return)}"
+        )
+        if hits.mean_excess is not None:
+            lines.append(
+                f"Endeksi geçen: <b>{hits.beat_benchmark}/{hits.compared}</b>, "
+                f"ortalama fark {_points_text(hits.mean_excess)}"
+            )
+    active = [o for o in items if not o.finished]
+    done = [o for o in items if o.finished]
+    if active:
+        lines += ["", f"<b>İzlenen ({len(active)})</b>"]
+        lines.append("\n\n".join(_outcome_text(o) for o in reversed(active)))
+    if done:
+        lines += ["", f"<b>Sonuçlanan ({len(done)})</b>"]
+        lines.append("\n\n".join(_outcome_text(o) for o in list(reversed(done))[:FINISHED_SHOWN]))
+        if len(done) > FINISHED_SHOWN:
+            lines.append(f"\n<i>+{len(done) - FINISHED_SHOWN} eski öneri daha</i>")
+    lines += ["", DISCLAIMER]
     return "\n".join(lines)
 
 
